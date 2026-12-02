@@ -399,3 +399,288 @@ def test_report_rejects_status_and_model_metadata_inconsistency(tmp_path):
     path.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError, match="partial campaign report"):
         load_campaign_report(path)
+
+
+def test_policy_change_and_selection_salt_use_unified_scope_and_distinct_sidecars(tmp_path):
+    examples = _examples()
+    benchmark = tmp_path / "benchmark.json"
+    benchmark.write_text("[]\n", encoding="utf-8")
+    base_tier = CampaignTier("tier-3", 3, "test-model", policy="default")
+    base_spec = CampaignSpec(
+        campaign_id="scope-campaign",
+        benchmark_path=benchmark,
+        tiers=(base_tier,),
+        selection_salt="salt-a",
+        min_free_bytes=1,
+    )
+    output_root = tmp_path / "campaigns"
+    run_campaign(
+        base_spec,
+        examples,
+        output_root=output_root,
+        model_metadata={"test-model": {"digest": "digest"}},
+        lm_factory=lambda model, options: ExtractiveLM(),
+    )
+
+    # Policy-only change must be rejected without allow_scope_change and isolated with it.
+    policy_spec = CampaignSpec(
+        campaign_id="scope-campaign",
+        benchmark_path=benchmark,
+        tiers=(CampaignTier("tier-3", 3, "test-model", policy="sensitivity"),),
+        selection_salt="salt-a",
+        min_free_bytes=1,
+    )
+    with pytest.raises(ValueError, match="scope mismatch"):
+        run_campaign(
+            policy_spec,
+            examples,
+            output_root=output_root,
+            model_metadata={"test-model": {"digest": "digest"}},
+            lm_factory=lambda model, options: ExtractiveLM(),
+        )
+    policy_report = run_campaign(
+        policy_spec,
+        examples,
+        output_root=output_root,
+        model_metadata={"test-model": {"digest": "digest"}},
+        lm_factory=lambda model, options: ExtractiveLM(),
+        allow_scope_change=True,
+    )
+    assert policy_report.status == "complete"
+    assert policy_report.tiers["tier-3"]["policy"] == "sensitivity"
+    assert all(row.policy == "sensitivity" for row in policy_report.rows)
+    assert load_campaign_report(output_root / "scope-campaign" / "campaign_report.json").status == "complete"
+
+    # Distinct cohorts from different selection salts must get distinct sidecar files.
+    base_ids = tuple(ex.example_id for ex in select_nested_cohort(examples, 3, selection_salt="salt-a"))
+    seen_orders = {base_ids}
+    distinct_salts: list[str] = []
+    for candidate in range(100):
+        salt = f"alt-salt-{candidate}"
+        order = tuple(ex.example_id for ex in select_nested_cohort(examples, 3, selection_salt=salt))
+        if order not in seen_orders:
+            seen_orders.add(order)
+            distinct_salts.append(salt)
+            if len(distinct_salts) == 2:
+                break
+    assert len(distinct_salts) == 2
+
+    for salt in distinct_salts:
+        salt_spec = CampaignSpec(
+            campaign_id="scope-campaign",
+            benchmark_path=benchmark,
+            tiers=(base_tier,),
+            selection_salt=salt,
+            min_free_bytes=1,
+        )
+        with pytest.raises(ValueError, match="scope mismatch"):
+            run_campaign(
+                salt_spec,
+                examples,
+                output_root=output_root,
+                model_metadata={"test-model": {"digest": "digest"}},
+                lm_factory=lambda model, options: ExtractiveLM(),
+            )
+        salt_report = run_campaign(
+            salt_spec,
+            examples,
+            output_root=output_root,
+            model_metadata={"test-model": {"digest": "digest"}},
+            lm_factory=lambda model, options: ExtractiveLM(),
+            allow_scope_change=True,
+        )
+        assert salt_report.status == "complete"
+
+    checkpoints_dir = output_root / "scope-campaign" / "checkpoints"
+    sidecars = sorted(checkpoints_dir.glob("tier-3.scope-*.json"))
+    assert len(sidecars) == 3
+    all_checkpoints = [CampaignCheckpoint.read(checkpoints_dir / "tier-3.json")] + [
+        CampaignCheckpoint.read(path) for path in sidecars
+    ]
+    assert len({(ckpt.policy, ckpt.selected_ids) for ckpt in all_checkpoints}) == 4
+
+    # Corrupting a row's policy inside a checkpoint fails closed on read.
+    tampered_path = tmp_path / "tampered_policy_ckpt.json"
+    tampered_payload = json.loads((checkpoints_dir / "tier-3.json").read_text(encoding="utf-8"))
+    tampered_payload["rows"][0]["policy"] = "mismatched-policy"
+    tampered_path.write_text(json.dumps(tampered_payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="row provenance"):
+        CampaignCheckpoint.read(tampered_path)
+
+
+def test_undersized_campaign_tier_fails_before_running(tmp_path):
+    examples = _examples()[:4]
+    spec = _spec(
+        tmp_path,
+        CampaignTier("tier-2", 2, "test-model"),
+        CampaignTier("tier-5", 5, "test-model"),
+    )
+    calls = {"count": 0}
+
+    def tracking_factory(model, options):
+        calls["count"] += 1
+        return ExtractiveLM()
+
+    with pytest.raises(ValueError, match="tier tier-5 requires 5 examples, only 4 available"):
+        run_campaign(
+            spec,
+            examples,
+            output_root=tmp_path / "campaigns",
+            model_metadata={"test-model": {"digest": "digest"}},
+            lm_factory=tracking_factory,
+        )
+    assert calls["count"] == 0
+    assert not (tmp_path / "campaigns" / "test-campaign").exists()
+
+
+def test_recall_enabled_campaign_isolates_examples_and_matches_across_resume(tmp_path):
+    ordered = select_nested_cohort(
+        [
+            EvalExample("a", "q", "a", (0,), TaskCategory.SINGLE_SESSION, "q-0", "single_session"),
+            EvalExample("b", "q", "b", (0,), TaskCategory.SINGLE_SESSION, "q-1", "single_session"),
+        ],
+        2,
+        selection_salt="recall-salt",
+    )
+    first_id, second_id = ordered[0].example_id, ordered[1].example_id
+    examples = [
+        EvalExample(
+            session_history="User: The project codename is cobalt-zephyr.",
+            query="What is the project codename?",
+            expected_answer="cobalt-zephyr",
+            expected_source_indices=(0,),
+            task_category=TaskCategory.SINGLE_SESSION,
+            example_id=first_id,
+            stratum="single_session",
+        ),
+        EvalExample(
+            session_history="User: Today is Tuesday.",
+            query="What is the project codename?",
+            expected_answer="unknown",
+            expected_source_indices=(0,),
+            task_category=TaskCategory.SINGLE_SESSION,
+            example_id=second_id,
+            stratum="single_session",
+        ),
+    ]
+    benchmark = tmp_path / "benchmark.json"
+    benchmark.write_text("[]\n", encoding="utf-8")
+    tier = CampaignTier(
+        "recall-tier",
+        2,
+        "test-model",
+        policy="recall",
+        config_overrides=(("recall_memory", True),),
+    )
+    spec = CampaignSpec(
+        campaign_id="recall-campaign",
+        benchmark_path=benchmark,
+        tiers=(tier,),
+        selection_salt="recall-salt",
+        max_consecutive_failures=1,
+        min_free_bytes=1,
+    )
+
+    uninterrupted_prompts: list[str] = []
+
+    class RecordingLM:
+        def __init__(self, prompts: list[str], *, fail_on_call: int | None = None):
+            self.prompts = prompts
+            self.fail_on_call = fail_on_call
+            self.calls = 0
+
+        def complete(self, prompt: str) -> str:
+            self.calls += 1
+            self.prompts.append(prompt)
+            if self.fail_on_call is not None and self.calls == self.fail_on_call:
+                raise RuntimeError("transient interruption")
+            return ExtractiveLM().complete(prompt)
+
+    uninterrupted = run_campaign(
+        spec,
+        examples,
+        output_root=tmp_path / "uninterrupted",
+        model_metadata={"test-model": {"digest": "digest"}},
+        lm_factory=lambda model, options: RecordingLM(uninterrupted_prompts),
+    )
+    assert uninterrupted.status == "complete"
+    assert len(uninterrupted_prompts) == 2
+    assert "cobalt-zephyr" in uninterrupted_prompts[0]
+    assert "cobalt-zephyr" not in uninterrupted_prompts[1]
+
+    interrupted_prompts: list[str] = []
+    partial = run_campaign(
+        spec,
+        examples,
+        output_root=tmp_path / "resumed",
+        model_metadata={"test-model": {"digest": "digest"}},
+        lm_factory=lambda model, options: RecordingLM(interrupted_prompts, fail_on_call=2),
+    )
+    assert partial.status == "partial"
+
+    resumed_prompts: list[str] = []
+    resumed = run_campaign(
+        spec,
+        examples,
+        output_root=tmp_path / "resumed",
+        model_metadata={"test-model": {"digest": "digest"}},
+        lm_factory=lambda model, options: RecordingLM(resumed_prompts),
+    )
+    assert resumed.status == "complete"
+    assert resumed_prompts == [uninterrupted_prompts[1]]
+
+    def row_signature(row: CampaignRow) -> tuple[object, ...]:
+        return (
+            row.example_id,
+            row.status,
+            row.accuracy,
+            row.grounding_session,
+            row.composite,
+            row.ranked_evidence_count,
+            row.answer_sha256,
+            row.citation_indices,
+        )
+
+    assert [row_signature(r) for r in resumed.rows] == [row_signature(r) for r in uninterrupted.rows]
+
+
+def test_resuming_complete_tier_under_low_disk_space_preserves_complete_status(tmp_path):
+    examples = _examples()
+    tier = CampaignTier("tier-3", 3, "test-model")
+    spec = _spec(tmp_path, tier)
+    output_root = tmp_path / "campaigns"
+    completed = run_campaign(
+        spec,
+        examples,
+        output_root=output_root,
+        model_metadata={"test-model": {"digest": "digest"}},
+        lm_factory=lambda model, options: ExtractiveLM(),
+    )
+    assert completed.status == "complete"
+
+    low_disk_spec = CampaignSpec(
+        campaign_id=spec.campaign_id,
+        benchmark_path=spec.benchmark_path,
+        tiers=spec.tiers,
+        selection_salt=spec.selection_salt,
+        generation_options=spec.generation_options,
+        max_consecutive_failures=spec.max_consecutive_failures,
+        min_free_bytes=10**18,
+    )
+
+    def forbid_lm(model, options):
+        raise AssertionError("already-complete tier should not instantiate LM")
+
+    resumed = run_campaign(
+        low_disk_spec,
+        examples,
+        output_root=output_root,
+        model_metadata={"test-model": {"digest": "digest"}},
+        lm_factory=forbid_lm,
+    )
+    assert resumed.status == "complete"
+    assert resumed.tiers["tier-3"]["status"] == "complete"
+    assert resumed.tiers["tier-3"]["pause_reason"] is None
+    loaded = load_campaign_report(output_root / spec.campaign_id / "campaign_report.json")
+    assert loaded.status == "complete"
+    assert loaded.tiers["tier-3"]["status"] == "complete"

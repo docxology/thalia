@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -38,7 +39,7 @@ from src.evaluation.benchmark_analysis import (
 from src.evaluation.dataset import build_research_dataset
 from src.evaluation.statistics import clustered_bootstrap_mean
 from src.harness import AutoHarness
-from src.llm import OllamaLM
+from src.llm import CallableLM, OllamaLM
 from src.module import ExtractiveLM, render_signature_prompt
 from src.signatures import ReasonerSignature, TaskCategory
 
@@ -407,6 +408,7 @@ def test_all_failures_and_provider_incomplete_outputs_have_null_means(loopback):
     lambda p: p["methods"].append(p["methods"][0]),
     lambda p: p["cohort"].update(seeds=[True, 8]),
     lambda p: p["cohort"].update(seeds=[7, 7]),
+    lambda p: p["cohort"].update(seeds=[7, -7]),
     lambda p: p["cohort"].update(limit=0),
     lambda p: p["analysis"].update(resamples=0),
     lambda p: p["analysis"].update(seed=True),
@@ -616,6 +618,7 @@ def test_duplicate_backends_and_prompt_disagreement_rejected(complete_report):
 @pytest.mark.parametrize("kwargs", [
     {"limit": 0}, {"limit": True}, {"per_category": 0}, {"per_category": True},
     {"seeds": (True,)}, {"seeds": ()}, {"seeds": (0, 0)}, {"seeds": "0"},
+    {"seeds": (7, -7)}, {"seeds": (-7, 7)},
     {"methods": []}, {"n_boot": 0}, {"n_boot": True}, {"analysis_seed": True}, {"reference_method": ""},
 ])
 def test_run_rejects_invalid_plan_before_attempts(kwargs, build):
@@ -836,3 +839,75 @@ def test_cli_plan_still_requires_explicit_cloud_opt_in(tmp_path, capsys):
     assert refused.value.code == 2
     assert "--allow-cloud" in capsys.readouterr().err
     assert not output.exists()
+
+
+@pytest.mark.parametrize("seeds", [(7, -7), (-7, 7)])
+def test_colliding_signed_seeds_rejected_across_plan_run_and_validation(complete_report, seeds):
+    with pytest.raises(ValueError, match="distinct RNG streams"):
+        build_benchmark_plan([], per_category=1, seeds=seeds)
+    with pytest.raises(ValueError, match="distinct RNG streams"):
+        run_backend_benchmark([], per_category=1, seeds=seeds)
+    payload = copy.deepcopy(complete_report)
+    payload["cohort"]["seeds"] = list(seeds)
+    with pytest.raises(ValueError, match="distinct RNG streams"):
+        validate_backend_benchmark(_resign(payload))
+
+
+def test_single_negative_seed_remains_supported():
+    plan = build_benchmark_plan([], per_category=1, seeds=(-7,), limit=2)
+    report = run_backend_benchmark([], per_category=1, seeds=(-7,), limit=2)
+    assert plan["cohort"]["seeds"] == [-7]
+    assert report["cohort"]["seeds"] == [-7]
+    assert [row["seed"] for row in report["examples"]] == [-7, -7]
+    validate_backend_benchmark(report)
+
+
+def test_validator_accepts_legacy_v040_seed_cluster_se_but_rejects_tampered_se():
+    config = HarnessConfig(top_k=1, max_evidence=1)
+    methods = build_benchmark_methods(("full_context", "harness"), config=config)
+    first_seed_example = next(
+        example for example in build_research_dataset(per_category=1, seed=0)
+        if example.task_category == next(iter(TaskCategory))
+    )
+    selective = BenchmarkBackend(
+        "selective",
+        "callable",
+        "selective-callable",
+        CallableLM(
+            lambda prompt: (
+                first_seed_example.expected_answer
+                if first_seed_example.query in prompt and prompt.count("\n- ") <= 1
+                else "unrelated"
+            )
+        ),
+    )
+    report = run_backend_benchmark(
+        [selective],
+        methods=methods,
+        per_category=1,
+        seeds=(0, 1),
+        limit=2,
+        n_boot=31,
+        analysis_seed=11,
+    )
+    selective_contrast = next(row for row in report["comparisons"] if row["backend"] == "selective")
+    assert selective_contrast["interval"] is not None
+    assert selective_contrast["interval"]["standard_deviation"] > 0.0
+
+    historical = copy.deepcopy(report)
+    changed = False
+    for comparison in historical["comparisons"]:
+        interval = comparison["interval"]
+        if interval is not None:
+            legacy_se = interval["standard_deviation"] / math.sqrt(interval["n"])
+            if legacy_se != interval["standard_error"]:
+                changed = True
+            interval["standard_error"] = legacy_se
+    assert changed
+    validate_backend_benchmark(_resign(historical))
+
+    tampered = copy.deepcopy(report)
+    target = next(row for row in tampered["comparisons"] if row["backend"] == "selective")
+    target["interval"]["standard_error"] += 0.05
+    with pytest.raises(ValueError, match="comparisons mismatch"):
+        validate_backend_benchmark(_resign(tampered))

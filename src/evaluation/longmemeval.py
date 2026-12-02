@@ -20,16 +20,20 @@ reachability is an upper bound on stricter line-level attribution.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from pathlib import Path
 from typing import Any, Mapping
 
 from ..compiler.metrics import EvalExample
+from ..config import HarnessConfig
 from ..signatures import TaskCategory
-from .accounting import file_provenance, runtime_provenance
+from .accounting import file_provenance, fingerprint_config, fingerprint_json, runtime_provenance
 
-DEFAULT_PATH = Path(__file__).resolve().parent.parent.parent / "data" / "longmemeval" / "longmemeval_s.json"
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_NEURAL_CHECKPOINT_SCHEMA_VERSION = 3
+DEFAULT_PATH = _PROJECT_ROOT / "data" / "longmemeval" / "longmemeval_s.json"
 
 # LongMemEval question types -> the project's task categories (no CODE in the benchmark).
 _TYPE_MAP = {
@@ -178,25 +182,57 @@ def load_longmemeval(path: str | Path = DEFAULT_PATH, limit: int | None = None) 
     return [_item_to_example(item) for item in data]
 
 
+def _neural_code_fingerprint(project_root: str | Path = _PROJECT_ROOT) -> str:
+    """Fingerprint all executable ``src/**/*.py`` package code used by live runs."""
+    root = Path(project_root)
+    paths = sorted((root / "src").rglob("*.py"), key=lambda path: path.relative_to(root).as_posix())
+    return fingerprint_json(
+        [
+            {
+                "path": path.relative_to(root).as_posix(),
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+            for path in paths
+            if path.is_file()
+        ]
+    )
+
+
 def _load_neural_checkpoint(
     checkpoint: Path,
     *,
-    benchmark: dict[str, object],
+    benchmark: Mapping[str, object],
     model: str,
+    model_digest: str | None,
     generation_options: Mapping[str, object],
+    config_fingerprint: str,
+    code_fingerprint: str,
     requested_ids: set[str],
 ) -> dict[str, dict]:
-    """Load only valid checkpoint rows matching this benchmark/model/run scope."""
+    """Load only valid checkpoint rows matching this benchmark/model/config/code scope."""
+    if (
+        not isinstance(model_digest, str)
+        or not model_digest
+        or not isinstance(config_fingerprint, str)
+        or not config_fingerprint
+        or not isinstance(code_fingerprint, str)
+        or not code_fingerprint
+    ):
+        return {}
     try:
         saved = json.loads(checkpoint.read_text(encoding="utf-8"))
         if not isinstance(saved, dict):
             return {}
         rows = saved.get("rows")
         if (
-            saved.get("benchmark_sha256") != benchmark["sha256"]
+            saved.get("schema_version") != _NEURAL_CHECKPOINT_SCHEMA_VERSION
+            or saved.get("benchmark_sha256") != benchmark["sha256"]
+            or saved.get("benchmark_size_bytes") != benchmark["size_bytes"]
             or saved.get("model") != model
+            or saved.get("model_digest") != model_digest
             or saved.get("generation_options") != dict(generation_options)
-            or saved.get("benchmark_size_bytes") not in (None, benchmark["size_bytes"])
+            or saved.get("config_fingerprint") != config_fingerprint
+            or saved.get("code_fingerprint") != code_fingerprint
             or not isinstance(rows, list)
         ):
             return {}
@@ -212,6 +248,9 @@ def _load_neural_checkpoint(
                 not isinstance(example_id, str)
                 or not example_id
                 or example_id in candidate_rows
+                or isinstance(accuracy, bool)
+                or isinstance(grounding, bool)
+                or isinstance(reachability, bool)
                 or not isinstance(accuracy, (int, float))
                 or not isinstance(grounding, (int, float))
                 or not isinstance(reachability, (int, float))
@@ -233,19 +272,25 @@ def _write_neural_checkpoint(
     checkpoint: Path,
     rows: Mapping[str, dict],
     *,
-    benchmark: dict[str, object],
+    benchmark: Mapping[str, object],
     model: str,
-    generation_options: dict[str, object],
+    model_digest: str | None,
+    generation_options: Mapping[str, object],
+    config_fingerprint: str,
+    code_fingerprint: str,
 ) -> None:
     """Atomically persist a resumable neural checkpoint."""
     checkpoint.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(
         {
-            "schema_version": 2,
+            "schema_version": _NEURAL_CHECKPOINT_SCHEMA_VERSION,
             "benchmark_sha256": benchmark["sha256"],
             "benchmark_size_bytes": benchmark["size_bytes"],
             "model": model,
-            "generation_options": generation_options,
+            "model_digest": model_digest,
+            "generation_options": dict(generation_options),
+            "config_fingerprint": config_fingerprint,
+            "code_fingerprint": code_fingerprint,
             "rows": sorted(rows.values(), key=lambda row: str(row["example_id"])),
         },
         indent=2,
@@ -261,6 +306,10 @@ def longmemeval_eval(
     neural_limit: int = 50,
     neural_model: str = "gemma3:4b",
     checkpoint_path: str | Path | None = None,
+    *,
+    path: str | Path | None = None,
+    ollama_host: str | None = None,
+    config: HarnessConfig | None = None,
 ) -> dict:  # pragma: no cover - requires the downloaded benchmark
     """Run the harness over real LongMemEval_S and aggregate the metrics.
 
@@ -282,8 +331,10 @@ def longmemeval_eval(
     from .scaling import bootstrap_ci
     from .statistics import bootstrap_mean
 
-    full = load_longmemeval(limit=extractive_limit)
-    run = build_run_fn(default_config())
+    benchmark_path = Path(path) if path is not None else DEFAULT_PATH
+    harness_config = config if config is not None else default_config()
+    full = load_longmemeval(path=benchmark_path, limit=extractive_limit)
+    run = build_run_fn(harness_config)
     ext_acc, ext_grnd, ext_reach, ext_comp = [], [], [], []
     cat_acc: dict[str, list[float]] = {}
     for ex in full:
@@ -296,66 +347,84 @@ def longmemeval_eval(
         category = ex.task_category or TaskCategory.SINGLE_SESSION
         cat_acc.setdefault(category.name.lower(), []).append(a)
 
-    neural = load_longmemeval(limit=neural_limit)
+    neural = load_longmemeval(path=benchmark_path, limit=neural_limit)
     # LongMemEval prompts can contain much larger haystacks than the demo set;
     # allow a slow local model to finish without weakening the normal adapter
     # timeout used by interactive queries.
-    nlm = OllamaLM(model=neural_model, timeout=120.0)
+    nlm = (
+        OllamaLM(model=neural_model, timeout=120.0)
+        if ollama_host is None
+        else OllamaLM(model=neural_model, host=ollama_host, timeout=120.0)
+    )
     neu_acc, neu_grnd, neu_reach = [], [], []
     checkpoint = Path(checkpoint_path) if checkpoint_path else None
-    benchmark_meta = file_provenance(DEFAULT_PATH)
+    benchmark_meta = file_provenance(benchmark_path)
     requested_ids = {example.example_id for example in neural}
     generation_options: dict[str, object] = {"temperature": 0.0}
+    neural_metadata = (
+        ollama_model_metadata(neural_model)
+        if ollama_host is None
+        else ollama_model_metadata(neural_model, api_base=ollama_host)
+    )
+    raw_digest = neural_metadata.get("digest")
+    model_digest = raw_digest if isinstance(raw_digest, str) and raw_digest else None
+    config_digest = fingerprint_config(harness_config)
+    code_digest = _neural_code_fingerprint()
     checkpoint_rows = (
         _load_neural_checkpoint(
             checkpoint,
             benchmark=benchmark_meta,
             model=neural_model,
+            model_digest=model_digest,
             generation_options=generation_options,
+            config_fingerprint=config_digest,
+            code_fingerprint=code_digest,
             requested_ids=requested_ids,
         )
         if checkpoint and checkpoint.exists()
         else {}
     )
-    with AutoHarness(config=default_config(), lm=nlm) as nh:
-        for ex in neural:
-            if ex.example_id in checkpoint_rows:
-                row = checkpoint_rows[ex.example_id]
-                neu_acc.append(float(row["accuracy"]))
-                neu_grnd.append(float(row["grounding"]))
-                neu_reach.append(float(row["session_reachability"]))
-                continue
+    for ex in neural:
+        if ex.example_id in checkpoint_rows:
+            row = checkpoint_rows[ex.example_id]
+            neu_acc.append(float(row["accuracy"]))
+            neu_grnd.append(float(row["grounding"]))
+            neu_reach.append(float(row["session_reachability"]))
+            continue
+        with AutoHarness(config=harness_config, lm=nlm) as nh:
             out = nh.forward(ex.query, ex.session_history)
-            accuracy = answer_score(out, ex)
-            grounding = citation_support_proxy(out, ex)
-            reachability = session_reachability_score(out, ex)
-            neu_acc.append(accuracy)
-            neu_grnd.append(grounding)
-            neu_reach.append(reachability)
-            if checkpoint:
-                checkpoint_rows[ex.example_id] = {
-                    "example_id": ex.example_id,
-                    "accuracy": accuracy,
-                    "grounding": grounding,
-                    "session_reachability": reachability,
-                }
-                _write_neural_checkpoint(
-                    checkpoint,
-                    checkpoint_rows,
-                    benchmark=benchmark_meta,
-                    model=neural_model,
-                    generation_options=generation_options,
-                )
+        accuracy = answer_score(out, ex)
+        grounding = citation_support_proxy(out, ex)
+        reachability = session_reachability_score(out, ex)
+        neu_acc.append(accuracy)
+        neu_grnd.append(grounding)
+        neu_reach.append(reachability)
+        if checkpoint:
+            checkpoint_rows[ex.example_id] = {
+                "example_id": ex.example_id,
+                "accuracy": accuracy,
+                "grounding": grounding,
+                "session_reachability": reachability,
+            }
+            _write_neural_checkpoint(
+                checkpoint,
+                checkpoint_rows,
+                benchmark=benchmark_meta,
+                model=neural_model,
+                model_digest=model_digest,
+                generation_options=generation_options,
+                config_fingerprint=config_digest,
+                code_fingerprint=code_digest,
+            )
 
-    ea_m, ea_lo, ea_hi = bootstrap_ci(ext_acc)
+    ext_acc_stats = bootstrap_mean(ext_acc, resamples=2000, seed=0)
+    neural_acc_stats = bootstrap_mean(neu_acc, resamples=2000, seed=1)
+    ea_m, ea_lo, ea_hi = ext_acc_stats.estimate, ext_acc_stats.low, ext_acc_stats.high
     eg_m, eg_lo, eg_hi = bootstrap_ci(ext_grnd)
-    na_m, na_lo, na_hi = bootstrap_ci(neu_acc)
+    na_m, na_lo, na_hi = neural_acc_stats.estimate, neural_acc_stats.low, neural_acc_stats.high
     ng_m, ng_lo, ng_hi = bootstrap_ci(neu_grnd)
     er_m, er_lo, er_hi = bootstrap_ci(ext_reach)
     nr_m, nr_lo, nr_hi = bootstrap_ci(neu_reach)
-    ext_acc_stats = bootstrap_mean(ext_acc, resamples=2000, seed=0)
-    neural_acc_stats = bootstrap_mean(neu_acc, resamples=2000, seed=1)
-    neural_metadata = ollama_model_metadata(neural_model)
     return {
         "n_extractive": len(full),
         "n_neural": len(neural),
