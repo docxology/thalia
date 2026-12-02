@@ -77,14 +77,27 @@ and [`docs/manuscript/`](docs/manuscript/) for the full design rationale.
 
 ## Commands
 
+After installing the locked development environment in the
+[Quickstart](docs/quickstart.md#install--verify), run the release metadata
+tests on a fresh checkout.
+
 ```bash
-# Tests + coverage: confirm nonempty collection and coverage >= 90%.
+uv run --project . --no-sync python -m pytest tests/test_release_metadata.py
+```
+
+Complete the Quickstart's artifact generation and pinned SDK manuscript
+injection before running the full suite.
+
+```bash
+# Full tests on prepared artifacts. Confirm nonempty collection and coverage >= 90%.
 PYTHONWARNINGS=error::ResourceWarning \
   uv run --project . --extra dev python -m pytest tests/ \
   --cov=src --cov-report=term-missing \
   --cov-report=json:output/reports/coverage.json \
   --junitxml=output/reports/pytest.xml --cov-fail-under=90
+```
 
+```bash
 # Single test
 uv run --project . --extra dev python -m pytest tests/test_harness.py -v
 

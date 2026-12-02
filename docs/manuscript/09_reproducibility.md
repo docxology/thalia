@@ -44,14 +44,18 @@ number must have a source in the live variable map.
 
 ## Ordered Artifact Regeneration {#sec:repro-regenerate}
 
+Follow the [Quickstart](https://github.com/docxology/thalia/blob/main/docs/quickstart.md#install--verify)
+to install the locked development environment and provision the pinned Template
+SDK for manuscript injection. The release metadata tests can run on a fresh
+checkout. The full coverage gate requires the generated inputs and exact
+manuscript injection shown below. Build the demo and dashboard before tests to
+provide the files the artifact checks read. Build them again after the suite
+to incorporate the observed JUnit and coverage reports into the verification
+summary and dashboard.
+
 ```bash
-# 1. Tests + coverage gate (>= {{CONFIG_COV_GATE}}% on src/;
-# warnings are strict)
-PYTHONWARNINGS=error::ResourceWarning \
-  uv run --project . --extra dev python -m pytest tests/ \
-  --cov=src --cov-report=term-missing \
-  --cov-report=json:output/reports/coverage.json \
-  --junitxml=output/reports/pytest.xml --cov-fail-under={{CONFIG_COV_GATE}}
+# 1. Release metadata check from the fresh project checkout
+uv run --project . --no-sync python -m pytest tests/test_release_metadata.py
 
 # 2. Evaluation bundle -> output/data/eval_results.json
 # Quick smoke grid:
@@ -94,16 +98,29 @@ uv run --project . --extra dev python scripts/run_pipeline.py
 # 7. Figures -> output/figures/*.png  (reads committed aggregates)
 uv run --project . --extra dev python scripts/generate_figures.py
 
-# 8. Manuscript variables -> output/data/manuscript_variables.json
-uv run --project . --extra dev python \
-  scripts/z_generate_manuscript_variables.py
+# 8. Generate variables and inject exactly via the pinned Quickstart SDK.
+THALIA_ROOT="$(pwd -P)"
+(cd "${THALIA_TEMPLATE_SDK:?Set the pinned SDK checkout from the Quickstart}" && \
+  uv run --locked --python 3.14 python \
+    "$THALIA_ROOT/scripts/z_generate_manuscript_variables.py")
 
-# 9. Demo, dashboard, then an initial project artifact gate
+# 9. Generate the demo and dashboard inputs used by the full suite
+uv run --project . --extra dev python scripts/run_demo.py
+uv run --project . --extra dev python scripts/build_dashboard.py
+
+# 10. Full tests and coverage with the generated inputs in place
+PYTHONWARNINGS=error::ResourceWarning \
+  uv run --project . --extra dev python -m pytest tests/ \
+  --cov=src --cov-report=term-missing \
+  --cov-report=json:output/reports/coverage.json \
+  --junitxml=output/reports/pytest.xml --cov-fail-under={{CONFIG_COV_GATE}}
+
+# 11. Refresh observed verification and run the initial project artifact gate
 uv run --project . --extra dev python scripts/run_demo.py
 uv run --project . --extra dev python scripts/build_dashboard.py
 uv run --project . --extra dev python scripts/validate_artifacts.py
 
-# 10. External render for publication: an already-provisioned template
+# 12. External render for publication: an already-provisioned template
 # runtime is required. This precedes final QA and staged-closure validation.
 # THALIA hydration above is fresh and exact; use render-only mode because
 # template hydration admission independently requires Python >=3.14.

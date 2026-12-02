@@ -190,48 +190,24 @@ The benchmark defaults to `output/data/backend_benchmark.json` under the
 caller's working directory, never the installed package. The offline extractive
 baseline is available without a model SDK; live backends require their declared
 server or credentials and explicit selection. The source-checkout scripts below
-remain thin entry-point bootstraps. On a fresh checkout, running the full
-`pytest tests/` suite requires generating the deterministic `output/`
-prerequisites below plus pinned Template SDK manuscript injection (matching
-`.github/workflows/ci.yml` and the [quickstart guide](docs/quickstart.md));
-standalone unit tests outside artifact-dependent tests run immediately after
-`uv sync`.
+remain thin entry-point bootstraps. On a fresh checkout, the release metadata
+tests and static checks can run before generating `output/`.
 
 ```bash
 # From the repository root.
-uv sync --project . --extra dev
-uv run --project . --extra dev python scripts/00_preflight.py
-PYTHONWARNINGS=error::ResourceWarning \
-  uv run --project . --extra dev python -m pytest tests/ \
-  --cov=src --cov-report=term-missing \
-  --cov-report=json:output/reports/coverage.json \
-  --junitxml=output/reports/pytest.xml --cov-fail-under=90
-uv run --project . --extra dev mypy src
-uv run --project . --extra dev ruff check src tests scripts
+uv sync --project . --locked --extra dev
+uv run --project . --no-sync python -m pytest tests/test_release_metadata.py
+uv run --project . --no-sync mypy src
+uv run --project . --no-sync ruff check src tests scripts
+```
 
-# Regenerate evaluation artifacts and figures.
-uv run --project . --extra dev python scripts/run_harness_eval.py  # quick smoke grid
-# Publication-size deterministic audit:
-uv run --project . --extra dev python scripts/run_harness_eval.py \
-  --per-category-values 25 50 100 250 \
-  --seeds 0 1 2 3 4 5 6 7 8 9 \
-  --n-boot 2000
-uv run --project . --extra dev python scripts/run_compiler.py
-uv run --project . --extra dev python scripts/run_seed_sensitivity.py
-uv run --project . --extra dev python scripts/run_compiler_generalization.py \
-  --per-category 10 \
-  --seeds 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 \
-  --gepa-iterations 4
-# If deliberately refreshing live evidence, collect/review isolated live outputs
-# BEFORE the fingerprint-bound integrity screen below; otherwise retain data/*.json.
-uv run --project . --extra dev python scripts/analyze_integrity_advantage.py
-uv run --project . --extra dev python scripts/run_pipeline.py
-uv run --project . --extra dev python scripts/generate_figures.py
-uv run --project . --extra dev python scripts/z_generate_manuscript_variables.py
-uv run --project . --extra dev python scripts/run_demo.py
-uv run --project . --extra dev python scripts/build_dashboard.py
-uv run --project . --extra dev python scripts/validate_artifacts.py
+For the full test and coverage gate, follow the [Quickstart](docs/quickstart.md#install--verify)
+to generate the deterministic inputs and hydrate the manuscript with the pinned
+Template SDK before running the suite. The
+[manuscript reproducibility section](docs/manuscript/09_reproducibility.md)
+gives the publication-size audit and render sequence.
 
+```bash
 # v2 live research (raw evidence stays outside the repository; no promotion by default)
 uv run --project . --extra neural python scripts/run_research_campaign.py \
   --output-root /path/to/external/thalia_campaigns
