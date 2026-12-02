@@ -113,6 +113,25 @@ class TestReflect:
         new = opt.reflect(cfg, _report(0.9, 0.1, 0.9))  # grounding weakest
         assert new == cfg
 
+    def test_grounding_does_not_shrink_config_above_caps(self):
+        opt = GEPAOptimizer(max_top_k=12, max_evidence_cap=8)
+        cfg = HarnessConfig(top_k=15, max_evidence=10)
+        new = opt.reflect(cfg, _report(0.9, 0.1, 0.9))
+        assert new.top_k == 15 and new.max_evidence == 10
+
+    def test_accuracy_does_not_shrink_max_windows_above_cap(self):
+        opt = GEPAOptimizer(max_windows_cap=25)
+        cfg = HarnessConfig(max_windows=30)
+        new = opt.reflect(cfg, _report(0.1, 0.9, 0.9))
+        assert new.max_windows == 30
+        assert new.lexical_weight == 0.8 and new.semantic_weight == 0.2
+
+    def test_efficiency_does_not_raise_top_k_of_one(self):
+        opt = GEPAOptimizer()
+        cfg = HarnessConfig(top_k=1, max_evidence=1)
+        new = opt.reflect(cfg, _report(0.9, 0.9, 0.1))
+        assert new.top_k == 1 and new.max_evidence == 1
+
 
 def _improving_build_fn(config):
     """Return a run-fn that produces a perfect answer only after reflection sets lexical_weight.

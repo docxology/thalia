@@ -436,6 +436,42 @@ class TestExtendedFigures:
         path = plot_paraphrase_retrieval(data, tmp_path / "para.png")
         assert path.exists() and path.stat().st_size > 0
 
+    def test_paraphrase_retrieval_partial_and_zero_evaluated(self, tmp_path):
+        from src.evaluation.schemas import LearnedRetrievalPayload
+        from src.figures import plot_paraphrase_retrieval
+
+        partial = LearnedRetrievalPayload(
+            model="nomic-embed-text",
+            n_probes=32,
+            surrogate_recall_at_1=0.875,
+            learned_recall_at_1=1.0,
+            surrogate_recall_ci=(0.875, 0.719, 0.950),
+            learned_recall_ci=(1.0, 0.207, 1.0),
+            n_evaluated=1,
+            n_failed=31,
+            surrogate_n=32,
+            surrogate_successes=28,
+            learned_successes=1,
+        )
+        partial_path = plot_paraphrase_retrieval(partial, tmp_path / "para_partial.png")
+        assert partial_path.exists() and partial_path.stat().st_size > 0
+
+        zero_eval = LearnedRetrievalPayload(
+            model="nomic-embed-text",
+            n_probes=32,
+            surrogate_recall_at_1=0.875,
+            learned_recall_at_1=None,
+            surrogate_recall_ci=(0.875, 0.719, 0.950),
+            learned_recall_ci=None,
+            n_evaluated=0,
+            n_failed=32,
+            surrogate_n=32,
+            surrogate_successes=28,
+            learned_successes=0,
+        )
+        zero_path = plot_paraphrase_retrieval(zero_eval, tmp_path / "para_zero.png")
+        assert zero_path.exists() and zero_path.stat().st_size > 0
+
     def test_zoomed_ylim_flat_and_spread(self):
         from src.figures import _zoomed_ylim
 

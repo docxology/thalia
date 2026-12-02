@@ -44,7 +44,10 @@ class RetrieverSignature(Signature):
         "Top-k evidence after RRF fusion.",
         annotation=list[RankedEvidence],
     )
-    delivery_mode: DeliveryMode = OutputField("inline if within budget, else file_based.", DeliveryMode)
+    delivery_mode: DeliveryMode = OutputField(
+        "inline if within budget, else file_based (budget-overflow signal; built-in Reasoner still formats windows inline, callers may offload externally).",
+        DeliveryMode,
+    )
 
 
 class ReasonerSignature(Signature):

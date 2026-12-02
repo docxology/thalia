@@ -3,8 +3,10 @@
 Implements the agentic-search design principles (Sen et al., 2026): a lexical
 (BM25) lane runs as the primary witness for literal cues, a semantic lane covers
 paraphrases, and the two ranked lists are merged by weighted Reciprocal Rank
-Fusion. Sparse context budgeting picks ``INLINE`` delivery when the selected
-evidence fits the token budget and ``FILE_BASED`` overflow otherwise.
+Fusion. Sparse context budgeting sets ``INLINE`` when the selected evidence
+fits the token budget and ``FILE_BASED`` as a budget-overflow signal otherwise
+(the built-in Reasoner still formats selected windows inline; callers may
+inspect ``delivery_mode`` to implement external or file-backed delivery).
 """
 
 from __future__ import annotations
@@ -163,7 +165,9 @@ class Retriever(Module):
 
         Returns:
             A :class:`Prediction` with ``ranked_evidence`` (list[RankedEvidence])
-            and ``delivery_mode`` (DeliveryMode).
+            and ``delivery_mode`` (DeliveryMode; ``FILE_BASED`` signals budget
+            overflow for external callers while the built-in Reasoner still
+            formats selected windows inline).
         """
         self.signature.validate_inputs(
             evidence_windows=evidence_windows,
