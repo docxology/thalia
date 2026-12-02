@@ -76,7 +76,11 @@ $k = {{CONFIG_RRF_K}}$, lexical weight {{CONFIG_LEXICAL_WEIGHT}}, semantic weigh
 **harness-conditioned**: temporal/single-session queries weight lexical higher,
 preference/knowledge-update queries lean more on the semantic lane. Sparse context
 budgeting sets `delivery_mode` to `INLINE` when the selected evidence fits
-`context_budget_tokens` and `FILE_BASED` otherwise.
+`context_budget_tokens` and `FILE_BASED` otherwise. In the built-in pipeline,
+`DeliveryMode.FILE_BASED` is a budget-overflow marker recorded in the typed
+handoff: the built-in Reasoner still receives the selected evidence inline,
+while downstream callers can branch on `delivery_mode` to implement external or
+file-backed delivery.
 
 The Retriever therefore exposes both *what* was selected and *why that selection
 fits the delivery path*. This matters because the agentic-search literature shows

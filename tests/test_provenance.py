@@ -171,11 +171,57 @@ class TestVerificationSummary:
         payload = json.loads(refreshed.read_text())
         artifact_result = payload["command_results"]["artifact_pipeline"]
         assert artifact_result["status"] == "pass"
+        assert artifact_result["scope"] == "manifest_only"
+        assert artifact_result["full_validator_status"] == "not_run"
         assert artifact_result["checked"] >= 2
         assert artifact_result["required"] == 0
         assert payload["status"] == "unavailable"
         assert payload["command_results"]["tests"]["status"] == "unavailable"
 
+    def test_divergent_publication_receipts_fail_artifact_pipeline(self, tmp_path):
+        from src.evaluation.backend_benchmark import build_benchmark_methods, run_backend_benchmark
+        from src.publication_inputs import write_benchmark_input_receipt
+
+        root = tmp_path / "thalia"
+        reports = root / "output" / "reports"
+        data = root / "output" / "data"
+        reports.mkdir(parents=True)
+        data.mkdir(parents=True)
+        (root / "output" / "dashboard.html").write_text("<html>dash</html>\n")
+        (data / "manuscript_variables.json").write_text('{"OK": "1"}\n')
+        report_a = run_backend_benchmark(
+            [], methods=build_benchmark_methods(("full_context",)),
+            per_category=1, limit=2, seeds=(0,), n_boot=3,
+        )
+        report_b = run_backend_benchmark(
+            [], methods=build_benchmark_methods(("full_context",)),
+            per_category=1, limit=2, seeds=(1,), n_boot=3,
+        )
+        path_a = data / "bench_a.json"
+        path_b = data / "bench_b.json"
+        path_a.write_text(json.dumps(report_a, indent=2, sort_keys=True) + "\n")
+        path_b.write_text(json.dumps(report_b, indent=2, sort_keys=True) + "\n")
+
+        write_benchmark_input_receipt("dashboard", path_a, project_root=root)
+        write_benchmark_input_receipt("manuscript", path_b, project_root=root)
+        write_artifact_manifest(root)
+        summary_path = write_verification_summary(reports / "verification_summary.json")
+        payload = json.loads(summary_path.read_text())
+        artifact_result = payload["command_results"]["artifact_pipeline"]
+        assert artifact_result["status"] == "fail"
+        assert artifact_result["scope"] == "manifest_and_publication_inputs"
+        assert artifact_result["full_validator_status"] == "not_run"
+        assert any("different benchmark inputs" in issue for issue in artifact_result["issues"])
+        assert payload["status"] == "fail"
+
+        write_benchmark_input_receipt("manuscript", path_a, project_root=root)
+        write_artifact_manifest(root)
+        aligned = json.loads(write_verification_summary(summary_path).read_text())
+        aligned_result = aligned["command_results"]["artifact_pipeline"]
+        assert aligned_result["status"] == "pass"
+        assert aligned_result["scope"] == "manifest_and_publication_inputs"
+        assert aligned_result["full_validator_status"] == "not_run"
+        assert aligned_result["issues"] == []
 
 class TestFigureRegistry:
     def test_writes_template_compatible_registry(self, tmp_path):

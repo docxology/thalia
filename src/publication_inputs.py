@@ -7,11 +7,11 @@ publication inputs until explicitly staged and both consumers regenerated.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
 from typing import Any
-
 from .evaluation.backend_benchmark import validate_backend_benchmark
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -58,6 +58,32 @@ def _digest(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+@dataclass(frozen=True)
+class BenchmarkInputSnapshot:
+    """Validated benchmark bytes and selection metadata captured in a single read."""
+
+    selection: str
+    relative: str | None
+    payload: dict[str, Any] | None
+    raw_bytes: bytes | None
+    sha256: str | None
+    report_fingerprint: str | None
+    dataset_fingerprint: str | None
+    status: str
+
+    def to_benchmark_record(self) -> dict[str, Any]:
+        """Return the schema-1 benchmark receipt mapping for this snapshot."""
+        return {
+            "selection": self.selection,
+            "portable": self.selection != "external",
+            "path": self.relative,
+            "sha256": self.sha256,
+            "report_fingerprint": self.report_fingerprint,
+            "dataset_fingerprint": self.dataset_fingerprint,
+            "status": self.status,
+        }
+
+
 def _benchmark_input(report: Path | None, *, selection: str, relative: str | None) -> dict[str, Any]:
     result: dict[str, Any] = {
         "selection": selection,
@@ -81,6 +107,57 @@ def _benchmark_input(report: Path | None, *, selection: str, relative: str | Non
     return result
 
 
+def load_benchmark_input(
+    report_path: str | Path | None,
+    *,
+    project_root: str | Path = PROJECT_ROOT,
+) -> BenchmarkInputSnapshot:
+    """Read, validate, and fingerprint a selected benchmark report exactly once."""
+    root = Path(project_root).resolve()
+    if report_path is None:
+        return BenchmarkInputSnapshot(
+            selection="not-recorded",
+            relative=None,
+            payload=None,
+            raw_bytes=None,
+            sha256=None,
+            report_fingerprint=None,
+            dataset_fingerprint=None,
+            status="not-recorded",
+        )
+    selected = Path(report_path)
+    if ".." in selected.parts:
+        raise ValueError("unsafe benchmark report path")
+    # absolute() preserves symlink components for the staged safety check.
+    selected = selected.absolute()
+    try:
+        relative_path = selected.relative_to(root).as_posix()
+    except ValueError:
+        selection = "external"
+        relative: str | None = None
+        report = selected
+    else:
+        normalized = PurePosixPath(relative_path)
+        if normalized.parts[:2] != ("output", "data") or len(normalized.parts) < 3:
+            raise ValueError("staged benchmark report must be under output/data/")
+        report = _project_path(root, relative_path)
+        relative = relative_path
+        selection = "staged"
+    raw = report.read_bytes()
+    payload = _read_json(raw)
+    validate_backend_benchmark(payload)
+    return BenchmarkInputSnapshot(
+        selection=selection,
+        relative=relative,
+        payload=payload,
+        raw_bytes=raw,
+        sha256=_digest(raw),
+        report_fingerprint=payload["report_fingerprint"],
+        dataset_fingerprint=payload["dataset_fingerprint"],
+        status=payload["status"],
+    )
+
+
 def _artifact_input(root: Path, consumer: str) -> dict[str, str]:
     relative = _ARTIFACTS[consumer]
     return {"path": relative, "sha256": _digest(_project_path(root, relative).read_bytes())}
@@ -88,50 +165,42 @@ def _artifact_input(root: Path, consumer: str) -> dict[str, str]:
 
 def write_benchmark_input_receipt(
     consumer: str,
-    report_path: str | Path | None,
+    report_path: str | Path | BenchmarkInputSnapshot | None = None,
     *,
     project_root: str | Path = PROJECT_ROOT,
+    snapshot: BenchmarkInputSnapshot | None = None,
 ) -> Path:
     """Write a schema-1 receipt after the consumer's final artifact write.
 
     Relative report selections have the same caller-working-directory semantics
     as the generator CLIs. None means no selected report, never an implicit
     default search. Invalid evidence leaves an existing receipt untouched.
+    Passing a ``BenchmarkInputSnapshot`` binds the receipt to the exact bytes
+    already parsed and rendered by the consumer without re-reading the file.
     """
     if consumer not in _ARTIFACTS:
         raise ValueError("consumer must be dashboard or manuscript")
+    if snapshot is not None and report_path is not None:
+        raise ValueError("pass either report_path or snapshot, not both")
     root = Path(project_root).resolve()
-    report = None
-    relative = None
-    selection = "not-recorded"
-    if report_path is not None:
-        selected = Path(report_path)
-        if ".." in selected.parts:
-            raise ValueError("unsafe benchmark report path")
-        # absolute() preserves symlink components for the staged safety check.
-        selected = selected.absolute()
-        try:
-            relative = selected.relative_to(root).as_posix()
-        except ValueError:
-            selection = "external"
-            report = selected
-        else:
-            normalized = PurePosixPath(relative)
-            if normalized.parts[:2] != ("output", "data") or len(normalized.parts) < 3:
-                raise ValueError("staged benchmark report must be under output/data/")
-            report = _project_path(root, relative)
-            selection = "staged"
+    if snapshot is not None:
+        if not isinstance(snapshot, BenchmarkInputSnapshot):
+            raise TypeError("snapshot must be a BenchmarkInputSnapshot")
+        resolved_snapshot = snapshot
+    elif isinstance(report_path, BenchmarkInputSnapshot):
+        resolved_snapshot = report_path
+    else:
+        resolved_snapshot = load_benchmark_input(report_path, project_root=root)
     payload = {
         "schema": 1,
         "consumer": consumer,
         "artifact": _artifact_input(root, consumer),
-        "benchmark": _benchmark_input(report, selection=selection, relative=relative),
+        "benchmark": resolved_snapshot.to_benchmark_record(),
     }
     destination = _project_path(root, f"output/reports/{consumer}_benchmark_input.json")
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return destination
-
 
 def validate_publication_inputs(project_root: str | Path = PROJECT_ROOT) -> tuple[str, ...]:
     """Return deterministic refusal reasons; empty means byte-consistent inputs.
@@ -193,4 +262,9 @@ def validate_publication_inputs(project_root: str | Path = PROJECT_ROOT) -> tupl
     return tuple(issues)
 
 
-__all__ = ["write_benchmark_input_receipt", "validate_publication_inputs"]
+__all__ = [
+    "BenchmarkInputSnapshot",
+    "load_benchmark_input",
+    "validate_publication_inputs",
+    "write_benchmark_input_receipt",
+]

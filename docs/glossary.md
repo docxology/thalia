@@ -27,7 +27,7 @@
   semantic lane (not a learned dense retriever).
 - **Evidence window** — a compact, query-anchored slice of session history.
 - **Model-quality protocol** — the separate answer-level evaluation contract in
-  `experiment_plan.yaml:model_quality` and `src/evaluation/quality.py`; its
+  `thalia_overlay.yaml:model_quality` and `src/evaluation/quality.py`; its
   promotable mode uses two blinded expert raters and expert adjudication. The
   optional local-LLM mode is an engineering diagnostic and is non-promotable.
 - **Quality certificate** — the typed aggregate report produced after paired
@@ -45,6 +45,10 @@
 - **Episodic store** — append-only SQLite (+FTS5) record of raw turns; never overwritten.
 - **Consolidation** — deriving a MEMORY.md delta from raw episodes, explicitly gated.
 - **Delivery mode** — `inline` vs `file_based` (sparse context budgeting).
+  `DeliveryMode.FILE_BASED` is a budget-overflow marker recorded in the typed
+  handoff when selected evidence exceeds `context_budget_tokens`; the built-in
+  Reasoner still formats selected windows inline, while downstream callers can
+  branch on `delivery_mode` to implement external/file-backed delivery.
 - **Composite metric** — `0.6·answer token-F1 + 0.3·citation-support proxy + 0.1·efficiency`.
 - **Citation precision** — the fraction of cited source indices that belong to
   the declared expected-source set. This source-index diagnostic does not test

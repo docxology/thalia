@@ -271,3 +271,51 @@ def test_invalid_domain_profile_is_not_treated_as_no_requirements(stage, tmp_pat
     (root / "domain_profile.yaml").write_text("artifact_expectations: [\n")
     with pytest.raises(ValueError, match="domain profile invalid"):
         assemble_release_artifacts(root, selected, tmp_path / "supplement.tar.gz")
+
+
+def test_nested_staged_benchmark_report_closure_without_native_inventory(tmp_path):
+    from src.evaluation.backend_benchmark import build_benchmark_methods, run_backend_benchmark
+    from src.provenance import write_artifact_manifest
+    from src.publication_inputs import write_benchmark_input_receipt
+
+    root = tmp_path / "thalia"
+    _write(root, SOURCE, b'{"schema_version": 3, "observed": 2}\n')
+    _write(root, DASHBOARD, b"<!doctype html><title>Nested Bench</title>\n")
+    manuscript_vars = "output/data/manuscript_variables.json"
+    _write(root, manuscript_vars, b'{"STATUS": "ok"}\n')
+    nested_report = "output/data/nested/bench.json"
+    report = run_backend_benchmark(
+        [], methods=build_benchmark_methods(("full_context",)),
+        per_category=1, limit=2, seeds=(0,), n_boot=3,
+    )
+    _write(root, nested_report, (json.dumps(report, indent=2, sort_keys=True) + "\n").encode())
+    _write(root, "output/data/nested/unreferenced.json", b'{"ignored": true}\n')
+    _write(root, "domain_profile.yaml", (
+        "artifact_expectations:\n"
+        f"  - {SOURCE}\n"
+        f"  - {DASHBOARD}\n"
+    ).encode())
+    dash_receipt = write_benchmark_input_receipt("dashboard", root / nested_report, project_root=root)
+    ms_receipt = write_benchmark_input_receipt("manuscript", root / nested_report, project_root=root)
+    dash_rel = dash_receipt.relative_to(root).as_posix()
+    ms_rel = ms_receipt.relative_to(root).as_posix()
+
+    # Even without a native inventory, THALIA's manifest must include the nested
+    # staged benchmark report referenced by the receipts (and not unrelated siblings).
+    write_artifact_manifest(root)
+    manifest_paths = {entry["path"] for entry in json.loads((root / THALIA).read_text())["entries"]}
+    assert nested_report in manifest_paths
+    assert "output/data/nested/unreferenced.json" not in manifest_paths
+
+    base_allowlist = [DASHBOARD, manuscript_vars, dash_rel, ms_rel, THALIA]
+    # Even if a custom manifest omitted nested_report, receipt closure still rejects omission.
+    _manifest(root, THALIA, [SOURCE, DASHBOARD, manuscript_vars, dash_rel, ms_rel])
+    with pytest.raises(ValueError, match="selected benchmark report missing from allowlist"):
+        assemble_release_artifacts(root, base_allowlist, tmp_path / "missing.tar.gz")
+
+    # Restoring the manifest and including nested_report in the allowlist succeeds.
+    write_artifact_manifest(root)
+    receipt = assemble_release_artifacts(
+        root, [*base_allowlist, nested_report], tmp_path / "complete.tar.gz",
+    )
+    assert nested_report in {member["path"] for member in receipt["members"]}

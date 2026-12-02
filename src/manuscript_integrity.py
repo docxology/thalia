@@ -13,8 +13,11 @@ _TOKEN_RE = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
 _REF_RE = re.compile(r"@((?:fig|sec|tbl|eq):[A-Za-z0-9_-]+)")
 _DEF_BRACE_RE = re.compile(r"\{#((?:fig|sec|tbl|eq):[A-Za-z0-9_-]+)[^}]*\}")
 _DEF_LABEL_RE = re.compile(r"\\label\{((?:fig|sec|tbl|eq):[A-Za-z0-9_-]+)\}")
+_ALLOWED_BIB_TYPES = frozenset(
+    {"article", "inproceedings", "misc", "book", "incollection", "techreport", "phdthesis", "online"}
+)
 _BIB_ENTRY_RE = re.compile(
-    r"^@(?:article|inproceedings|misc|book|incollection|techreport|phdthesis)\{([^,\s]+),",
+    rf"^@(?:{'|'.join(sorted(_ALLOWED_BIB_TYPES))})\{{([^,\s]+),",
     re.MULTILINE | re.IGNORECASE,
 )
 _CITATION_KEY_RE = re.compile(r"@([A-Za-z][A-Za-z0-9_:-]*)")
@@ -62,6 +65,7 @@ _INTEGRITY_ADVANTAGE_SOURCE_INPUTS = {
 }
 _INTEGRITY_ADVANTAGE_ANALYSIS_CODE = {
     "src/evaluation/ablation.py",
+    "src/evaluation/dataset.py",
     "src/evaluation/integrity_advantage.py",
     "src/evaluation/statistics.py",
 }
@@ -137,7 +141,7 @@ def _validate_bibliography_records(path: str | Path) -> None:
         raise ValueError(f"bibliography unreadable: {exc}") from exc
     entries = list(re.finditer(r"^@(?P<kind>[A-Za-z][A-Za-z0-9_]*)\{(?P<key>[^,\s]+),", text, re.MULTILINE))
     seen: set[str] = set()
-    allowed = {"article", "inproceedings", "misc", "book", "incollection", "techreport", "phdthesis", "online"}
+    allowed = _ALLOWED_BIB_TYPES
     for index, match in enumerate(entries):
         kind = match.group("kind").lower()
         key = match.group("key")

@@ -13,9 +13,11 @@ tests with at least 90% coverage of `src/`.
 After the full matrix passes, packaging builds and inspects the wheel, installs
 it into a fresh environment outside the checkout, and checks the actual installed
 `thalia-benchmark` and `thalia` commands and Python APIs without DSPy. Both
-benchmark paths must produce six complete offline extractive observations, one
-per task category, with matching cohort/prompt identities and validated scores,
-fingerprints, and requested/completed/failed accounting. The default benchmark
+benchmark paths run `--per-category 1 --seed 7 --seed 9` across four methods
+(`full_context`, `harness`, `lexical_only`, `adaptive`) and must produce 12
+examples and 48 matched offline extractive method observations, with matching
+cohort/prompt identities and validated scores, fingerprints, paired contrasts,
+and requested/completed/failed accounting. The default benchmark
 output must be relative to the caller's working directory. The query must
 retrieve the supplied wifi password with citations. The job also regenerates
 and validates the deterministic artifacts.

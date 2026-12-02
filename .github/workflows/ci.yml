@@ -25,7 +25,9 @@ jobs:
       UV_PYTHON: ${{ matrix.python-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1 (reviewed upstream commit)
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python@v7.0.0 (reviewed upstream commit)
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python@v7.1.0 (reviewed upstream commit)
         with:
           python-version: ${{ matrix.python-version }}
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # astral-sh/setup-uv@v10.4.0 (reviewed upstream commit)
@@ -41,7 +43,16 @@ jobs:
       - name: Verify lockfile
         run: uv lock --project . --check
       - name: Check tracked-file whitespace
-        run: git diff --check
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ -n "${{ github.event.pull_request.base.sha }}" ] && git cat-file -e "${{ github.event.pull_request.base.sha }}^{commit}" 2>/dev/null; then
+            git diff --check "${{ github.event.pull_request.base.sha }}...HEAD"
+          elif [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
+            git diff --check "${{ github.event.before }}..HEAD"
+          elif git rev-parse --verify -q HEAD~1 >/dev/null; then
+            git diff --check HEAD~1..HEAD
+          else
+            git diff --check "$(git hash-object -t tree /dev/null)"..HEAD
+          fi
       - name: Compile source and scripts
         run: uv run --project . --extra dev python -m compileall -q src scripts
       - name: Run static type check
@@ -93,7 +104,7 @@ jobs:
       UV_PYTHON: "3.13"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1 (reviewed upstream commit)
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python@v7.0.0 (reviewed upstream commit)
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python@v7.1.0 (reviewed upstream commit)
         with:
           python-version-file: ".python-version"
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # astral-sh/setup-uv@v10.4.0 (reviewed upstream commit)
@@ -213,7 +224,7 @@ jobs:
       - name: Exercise installed neural extra and persistent-cache boundary
         run: |
           wheel="$(find dist -name '*.whl' -print -quit)"
-          uv pip install --python "$THALIA_ISOLATED_ENV/venv/bin/python" "$GITHUB_WORKSPACE/$wheel[neural]"
+          uv pip install --python "$THALIA_ISOLATED_ENV/venv/bin/python" "${GITHUB_WORKSPACE}/${wheel}[neural]"
           cd "$THALIA_ISOLATED_ENV"
           "$THALIA_ISOLATED_ENV/venv/bin/python" -I - <<'PY'
           from importlib.metadata import version

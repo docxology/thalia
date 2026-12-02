@@ -77,6 +77,7 @@ def test_report_has_separate_native_endpoint_rows() -> None:
         ),
     }
     assert {row["promotion_status"] for row in rows.values()} == {"screen_only_unpromoted"}
+    assert "src/evaluation/dataset.py" in {entry["path"] for entry in report["analysis_code"]}
 
 
 def test_integrity_helpers_fail_closed(tmp_path: Path) -> None:

@@ -23,7 +23,7 @@ from src.dashboard import write_dashboard  # noqa: E402
 from src.evaluation import run_full_eval  # noqa: E402
 from src.invariants import all_invariants  # noqa: E402
 from src.provenance import load_verification_summary, write_artifact_manifest, write_verification_summary  # noqa: E402
-from src.publication_inputs import write_benchmark_input_receipt  # noqa: E402
+from src.publication_inputs import load_benchmark_input, write_benchmark_input_receipt  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> Path:
@@ -35,14 +35,14 @@ def main(argv: list[str] | None = None) -> Path:
         help="Validated schema2 backend × method JSON; an incomplete report may be selected explicitly.",
     )
     args = parser.parse_args([] if argv is None else argv)
-    backend_path = args.backend_benchmark or PROJECT_ROOT / "output" / "data" / "backend_benchmark.json"
-    backend_benchmark = None
-    if args.backend_benchmark is not None or backend_path.exists():
-        backend_benchmark = json.loads(backend_path.read_text(encoding="utf-8"))
-        # Reject invalid supplied evidence before generating any artifacts.
-        from src.evaluation.backend_benchmark import validate_backend_benchmark
-
-        validate_backend_benchmark(backend_benchmark)
+    selected_backend = args.backend_benchmark
+    if selected_backend is None:
+        default_backend = PROJECT_ROOT / "output" / "data" / "backend_benchmark.json"
+        if default_backend.exists():
+            selected_backend = default_backend
+    # Read, validate, and fingerprint the selected benchmark bytes once before building.
+    backend_snapshot = load_benchmark_input(selected_backend, project_root=PROJECT_ROOT)
+    backend_benchmark = backend_snapshot.payload
     # Generate figures into output/figures/ (reuse the figures orchestrator).
     import importlib.util
 
@@ -136,8 +136,7 @@ def main(argv: list[str] | None = None) -> Path:
     # Include the first dashboard receipt before observing required-path status.
     # The final receipt below binds any verification-driven rewrite.
     write_benchmark_input_receipt(
-        "dashboard", backend_path if backend_benchmark is not None else None,
-        project_root=PROJECT_ROOT,
+        "dashboard", backend_snapshot, project_root=PROJECT_ROOT,
     )
     write_artifact_manifest(PROJECT_ROOT)
     # The dashboard itself is an artifact, so refresh the summary once more and
@@ -158,8 +157,7 @@ def main(argv: list[str] | None = None) -> Path:
             figure_descriptions=figure_descriptions,
         )
     receipt_path = write_benchmark_input_receipt(
-        "dashboard", backend_path if backend_benchmark is not None else None,
-        project_root=PROJECT_ROOT,
+        "dashboard", backend_snapshot, project_root=PROJECT_ROOT,
     )
     write_artifact_manifest(PROJECT_ROOT)
     print(str(output_path))
