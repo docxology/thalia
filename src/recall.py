@@ -17,9 +17,22 @@ from .memory.episodic_store import EpisodicStore
 from .module import tokenize
 from .signatures import EvidenceWindow
 
-# Source-index bases that cannot collide with non-negative session indices.
-_EPISODE_INDEX_BASE = -1
+# Disjoint negative source-index spaces so recalled windows never collide with
+# non-negative session indices (``>= 0``) or with each other:
+#   * Recalled episodes: negative odd integers via ZigZag encoding of ``turn_id``.
+#   * Recalled MEMORY.md lines: negative even integers ``<= -10_000``.
 _MEMORY_INDEX_BASE = -10_000
+
+
+def _episode_source_index(turn_id: int) -> int:
+    """Map any signed ``turn_id`` bijectively to a negative odd integer."""
+    zigzag = 2 * turn_id if turn_id >= 0 else 2 * (-turn_id) - 1
+    return -(2 * zigzag + 1)
+
+
+def _memory_source_index(hit_index: int) -> int:
+    """Map a 0-based memory-line hit index to a negative even integer ``<= -10_000``."""
+    return _MEMORY_INDEX_BASE - 2 * hit_index
 
 
 def recall_evidence(
@@ -51,7 +64,7 @@ def recall_evidence(
         windows.append(
             EvidenceWindow(
                 text=f"[recall turn {episode.turn_id}] {episode.answer}",
-                source_index=_EPISODE_INDEX_BASE - episode.turn_id,
+                source_index=_episode_source_index(episode.turn_id),
             )
         )
 
@@ -63,7 +76,7 @@ def recall_evidence(
             if not stripped or stripped.startswith("#"):
                 continue
             if query_terms & set(tokenize(stripped)):
-                windows.append(EvidenceWindow(text=stripped, source_index=_MEMORY_INDEX_BASE - memory_hits))
+                windows.append(EvidenceWindow(text=stripped, source_index=_memory_source_index(memory_hits)))
                 memory_hits += 1
                 if memory_hits >= limit:
                     break

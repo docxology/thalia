@@ -1,5 +1,7 @@
 """Tests for the append-only SQLite episodic store (Zero-Mock, real SQLite)."""
 
+import sqlite3
+
 import pytest
 from src.memory.episodic_store import EpisodicStore, _fts_match_expression, _search_terms
 from src.signatures import EpisodicEntry
@@ -150,6 +152,15 @@ class TestLikeFallback:
         store.append(_entry(0, query="alpha", answer="beta"))
         assert store.search("zzz") == []
 
+    def test_like_search_returns_newest_matching_turn_first(self):
+        store = EpisodicStore()
+        store.fts_available = False
+        store.append(_entry(0, query="shared token older", answer="first"))
+        store.append(_entry(5, query="shared token newer", answer="second"))
+        assert [e.turn_id for e in store.search("shared", limit=1)] == [5]
+        assert [e.turn_id for e in store.search("shared", limit=2)] == [5, 0]
+        store.close()
+
 
 class TestClose:
     def test_close_does_not_raise(self):
@@ -188,3 +199,66 @@ class TestFts5Unavailable:
         results = store.search("door")
         assert any("door" in e.query for e in results)
         store.close()
+
+    def test_reopen_with_fts_enabled_rebuilds_index_from_non_fts_writes(self, tmp_path):
+        db = tmp_path / "no_fts_then_fts.db"
+        conn = sqlite3.connect(db)
+        try:
+            conn.execute(
+                """
+                CREATE TABLE episodes (
+                    turn_id INTEGER PRIMARY KEY,
+                    query TEXT NOT NULL,
+                    answer TEXT NOT NULL,
+                    evidence_indices TEXT NOT NULL DEFAULT '',
+                    task_category TEXT NOT NULL DEFAULT 'single_session'
+                )
+                """
+            )
+            conn.execute(
+                "INSERT INTO episodes (turn_id, query, answer, evidence_indices, task_category) "
+                "VALUES (0, 'alpha beacon', 'signal', '', 'single_session')"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        with EpisodicStore(str(db)) as store:
+            if not store.fts_available:
+                pytest.skip("host SQLite build lacks FTS5")
+            assert store.fts_available is True
+            results = store.search("beacon")
+            assert [e.turn_id for e in results] == [0]
+            fts_rows = store._conn.execute(
+                "SELECT rowid FROM episodes_fts WHERE episodes_fts MATCH ?",
+                ("beacon",),
+            ).fetchall()
+            assert [row["rowid"] for row in fts_rows] == [0]
+
+    def test_fts_enabled_then_disabled_append_then_fts_enabled_finds_both(self, tmp_path):
+        db = str(tmp_path / "fts_no_fts_fts.db")
+        with EpisodicStore(db) as store:
+            if not store.fts_available:
+                pytest.skip("host SQLite build lacks FTS5")
+            assert store.fts_available is True
+            store.append(_entry(0, query="orbit telemetry", answer="nominal"))
+            # Toggle the real capability attribute to exercise the non-FTS fallback write path.
+            store.fts_available = False
+            store.append(_entry(1, query="orbit fallback", answer="recovered"))
+
+        with EpisodicStore(db) as reopened:
+            assert reopened.fts_available is True
+            orbit_ids = {e.turn_id for e in reopened.search("orbit", limit=5)}
+            assert orbit_ids == {0, 1}
+            assert [e.turn_id for e in reopened.search("telemetry", limit=5)] == [0]
+            assert [e.turn_id for e in reopened.search("fallback", limit=5)] == [1]
+            fts_orbit = reopened._conn.execute(
+                "SELECT rowid FROM episodes_fts WHERE episodes_fts MATCH ? ORDER BY rowid",
+                ("orbit",),
+            ).fetchall()
+            assert [row["rowid"] for row in fts_orbit] == [0, 1]
+            fts_fallback = reopened._conn.execute(
+                "SELECT rowid FROM episodes_fts WHERE episodes_fts MATCH ?",
+                ("fallback",),
+            ).fetchall()
+            assert [row["rowid"] for row in fts_fallback] == [1]

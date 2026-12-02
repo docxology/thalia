@@ -85,6 +85,55 @@ class TestFilePersistence:
         assert not list(tmp_path.glob("MEMORY.md"))
         s.close()
 
+    def test_rejects_aliased_db_and_memory_paths(self, tmp_path):
+        """Identical or resolved-equivalent db_path and memory_path must fail before touching disk."""
+        same = tmp_path / "shared.db"
+        with pytest.raises(ValueError, match="same file"):
+            Session(db_path=str(same), memory_path=same)
+        assert not same.exists()
+
+        subdir = tmp_path / "nested"
+        subdir.mkdir()
+        relative_alias = subdir / ".." / "shared.db"
+        with pytest.raises(ValueError, match="same file"):
+            Session(db_path=str(same), memory_path=relative_alias)
+        assert not same.exists()
+
+        existing = tmp_path / "existing.db"
+        existing.write_bytes(b"preserve-existing-bytes")
+        with pytest.raises(ValueError, match="same file"):
+            Session(db_path=str(existing), memory_path=str(existing))
+        assert existing.read_bytes() == b"preserve-existing-bytes"
+
+    def test_reopen_and_reset_with_only_negative_turn_ids(self, tmp_path):
+        """Stores with only negative explicit turn_ids reopen and reset cleanly at turn 0."""
+        db_reopen = str(tmp_path / "negative_reopen.db")
+        with EpisodicStore(db_reopen) as store:
+            store.append(EpisodicEntry(-2, "earlier question", "earlier answer"))
+
+        with Session(db_path=db_reopen) as session:
+            assert session.turn_count == 1
+            out = session.ask("next question")
+            assert out.memory_written is not None
+            assert out.memory_written.turn_id == 0
+            assert session.turn_count == 2
+            preserved = session.harness.memory_gate.store.get(-2)
+            assert preserved == EpisodicEntry(-2, "earlier question", "earlier answer")
+
+        db_reset = str(tmp_path / "negative_reset.db")
+        with EpisodicStore(db_reset) as store:
+            store.append(EpisodicEntry(-2, "earlier question", "earlier answer"))
+
+        with Session(db_path=db_reset) as session:
+            session.reset()
+            assert session.turn_count == 1
+            out = session.ask("after reset")
+            assert out.memory_written is not None
+            assert out.memory_written.turn_id == 0
+            assert session.turn_count == 2
+            preserved = session.harness.memory_gate.store.get(-2)
+            assert preserved == EpisodicEntry(-2, "earlier question", "earlier answer")
+
 
 class TestSessionLifecycle:
     def test_reset_reconstructs_transcript_without_deleting_episodes(self, tmp_path):

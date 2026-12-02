@@ -72,8 +72,26 @@ class EpisodicStore:
         self.fts_available = _fts5_available(self._conn)
         self._init_schema()
 
+    def _set_fts_stale(self, stale: bool) -> None:
+        """Record whether ``episodes_fts`` needs a rebuild on next FTS-capable open."""
+        self._conn.execute(
+            "INSERT INTO store_meta (key, value) VALUES ('fts_stale', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            ("1" if stale else "0",),
+        )
+
+    def _fts_index_matches_episodes(self) -> bool:
+        """Return True if the FTS5 index row count matches the episodes table."""
+        ep_row = self._conn.execute("SELECT COUNT(*) AS n FROM episodes").fetchone()
+        ep_count = int(ep_row["n"])
+        try:
+            fts_row = self._conn.execute("SELECT COUNT(*) AS n FROM episodes_fts_docsize").fetchone()
+        except sqlite3.OperationalError:
+            return False
+        return int(fts_row["n"]) == ep_count
+
     def _init_schema(self) -> None:
-        """Create the episodes table (and FTS5 mirror if available)."""
+        """Create the episodes/metadata tables (and FTS5 mirror if available)."""
         self._conn.execute(
             """
             CREATE TABLE IF NOT EXISTS episodes (
@@ -85,11 +103,30 @@ class EpisodicStore:
             )
             """
         )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS store_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+            """
+        )
         if self.fts_available:
+            fts_existed = (
+                self._conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'episodes_fts'"
+                ).fetchone()
+                is not None
+            )
             self._conn.execute(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS episodes_fts "
                 "USING fts5(query, answer, content='episodes', content_rowid='turn_id')"
             )
+            stale_row = self._conn.execute("SELECT value FROM store_meta WHERE key = 'fts_stale'").fetchone()
+            fts_stale = stale_row is not None and stale_row["value"] == "1"
+            if not fts_existed or fts_stale or not self._fts_index_matches_episodes():
+                self._conn.execute("INSERT INTO episodes_fts(episodes_fts) VALUES('rebuild')")
+                self._set_fts_stale(False)
         self._conn.commit()
 
     def append(self, entry: EpisodicEntry) -> None:
@@ -121,6 +158,8 @@ class EpisodicStore:
                 "INSERT INTO episodes_fts (rowid, query, answer) VALUES (?, ?, ?)",
                 (entry.turn_id, entry.query, entry.answer),
             )
+        else:
+            self._set_fts_stale(True)
         self._conn.commit()
 
     def get(self, turn_id: int) -> EpisodicEntry | None:
@@ -152,8 +191,8 @@ class EpisodicStore:
         """Full-text search over stored episodes.
 
         Uses FTS5 ``MATCH`` when available, else a case-insensitive ``LIKE`` scan
-        over query+answer. Results order by relevance (FTS) or ascending turn_id
-        (LIKE) for determinism.
+        over query+answer. Results order by relevance (FTS) or descending turn_id
+        (LIKE, newest-first) for determinism.
 
         Args:
             query: Free-text search string.
@@ -186,7 +225,7 @@ class EpisodicStore:
         for term in terms:
             params.extend([f"%{term}%", f"%{term}%"])
         rows = self._conn.execute(
-            f"SELECT * FROM episodes WHERE {like_clauses} ORDER BY turn_id LIMIT ?",
+            f"SELECT * FROM episodes WHERE {like_clauses} ORDER BY turn_id DESC LIMIT ?",
             (*params, limit),
         ).fetchall()
         return [self._row_to_entry(r) for r in rows]
