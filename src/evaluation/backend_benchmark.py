@@ -189,6 +189,8 @@ def _cohort(per_category: int, seeds: Sequence[int], limit: int | None) -> list[
         _seed(seed, "seed")
     if len(set(seeds)) != len(seeds):
         raise ValueError("seeds must be unique")
+    if len({abs(seed) for seed in seeds}) != len(seeds):
+        raise ValueError("seeds must produce distinct RNG streams (e.g. 7 and -7 collide)")
     if limit is not None:
         _integer(limit, "limit", minimum=1)
     cohorts = [build_research_dataset(per_category=per_category, seed=seed) for seed in seeds]
@@ -521,6 +523,25 @@ def _validate_producer(value: object) -> None:
     _public_json(value)
 
 
+def _legacy_comparisons(comparisons: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build comparison intervals with the pre-fix v0.4.0 seed-cluster SE formula.
+
+    Historical schema-2 reports (v0.3.0-v0.4.0) serialized ``sd / sqrt(n)`` for
+    one-observation-per-seed intervals. Allowing only that exact formula keeps
+    immutable historical reports readable while still rejecting tampered SEs.
+    """
+    adapted: list[dict[str, Any]] = []
+    for comparison in comparisons:
+        row = dict(comparison)
+        interval = comparison.get("interval")
+        if interval is not None:
+            legacy_interval = dict(interval)
+            legacy_interval["standard_error"] = interval["standard_deviation"] / math.sqrt(interval["n"])
+            row["interval"] = legacy_interval
+        adapted.append(row)
+    return adapted
+
+
 def _validate(payload: object) -> None:
     if not isinstance(payload, dict):
         raise ValueError("backend benchmark must be an object")
@@ -644,7 +665,14 @@ def _validate(payload: object) -> None:
                                      reference_method=analysis["reference_method"], n_boot=analysis["resamples"],
                                      analysis_seed=analysis["seed"])
     for analysis_field, expected in rebuilt.items():
-        _same(payload[analysis_field], expected, f"benchmark {analysis_field}")
+        if analysis_field == "comparisons":
+            actual_digest = fingerprint_json(payload[analysis_field])
+            if actual_digest != fingerprint_json(expected) and actual_digest != fingerprint_json(
+                _legacy_comparisons(expected)
+            ):
+                raise ValueError("benchmark comparisons mismatch")
+        else:
+            _same(payload[analysis_field], expected, f"benchmark {analysis_field}")
     expected_status = "complete" if all(row["status"] == "complete" for row in rows) else "incomplete"
     _same(payload["status"], expected_status, "benchmark status")
 

@@ -360,6 +360,11 @@ class CampaignCheckpoint:
     code_fingerprint: str
     selected_ids: tuple[str, ...]
     rows: tuple[CampaignRow, ...] = ()
+    policy: str = "default"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.policy, str) or not self.policy.strip():
+            raise ValueError("checkpoint policy must be non-empty text")
 
     @property
     def model_digest(self) -> object:
@@ -373,6 +378,7 @@ class CampaignCheckpoint:
             "tier_id": self.tier_id,
             "benchmark_provenance": dict(self.benchmark_provenance),
             "model": self.model,
+            "policy": self.policy,
             "model_metadata": dict(self.model_metadata),
             "model_digest": self.model_digest,
             "generation_options": dict(self.generation_options),
@@ -428,7 +434,11 @@ class CampaignCheckpoint:
             raise ValueError("checkpoint example IDs must be unique")
         if any(row.example_id not in selected for row in rows):
             raise ValueError("checkpoint row is outside selected_ids")
-        if any(row.tier_id != tier_id or row.model != model for row in rows):
+        if "policy" in data:
+            policy = _required_text(data, "policy")
+        else:
+            policy = rows[0].policy if rows else "default"
+        if any(row.tier_id != tier_id or row.model != model or row.policy != policy for row in rows):
             raise ValueError("checkpoint row provenance mismatches checkpoint scope")
         declared_digest = data.get("model_digest")
         metadata = _required_mapping(data, "model_metadata")
@@ -445,6 +455,7 @@ class CampaignCheckpoint:
             code_fingerprint=code_fingerprint,
             selected_ids=tuple(selected),
             rows=rows,
+            policy=policy,
         )
 
 
@@ -484,11 +495,41 @@ def _row_id(tier_id: str, model: str, example_id: str) -> str:
     return f"{tier_id}:{model}:{example_id}"
 
 
+def _checkpoint_scope_identity(
+    *,
+    campaign_id: str,
+    tier_id: str,
+    model: str,
+    policy: str,
+    benchmark: Mapping[str, object],
+    selected_ids: Sequence[str],
+    config_fingerprint: str,
+    code_digest: str,
+    model_metadata: Mapping[str, object],
+    generation_options: Mapping[str, object],
+) -> dict[str, object]:
+    """Return the canonical scope identity shared by matching and sidecar naming."""
+    return {
+        "campaign_id": campaign_id,
+        "tier_id": tier_id,
+        "model": model,
+        "policy": policy,
+        "benchmark_provenance": dict(benchmark),
+        "selected_ids": list(selected_ids),
+        "config_fingerprint": config_fingerprint,
+        "code_fingerprint": code_digest,
+        "model_metadata": dict(model_metadata),
+        "generation_options": dict(generation_options),
+    }
+
+
 def _checkpoint_scope_path(
     root: Path,
     *,
+    campaign_id: str,
     tier: CampaignTier,
     benchmark: Mapping[str, object],
+    selected_ids: Sequence[str],
     config_fingerprint: str,
     code_digest: str,
     model_metadata: Mapping[str, object],
@@ -496,14 +537,18 @@ def _checkpoint_scope_path(
 ) -> Path:
     """Return a deterministic sidecar path for a non-default checkpoint scope."""
     scope = fingerprint_json(
-        {
-            "tier": tier.to_dict(),
-            "benchmark": dict(benchmark),
-            "config_fingerprint": config_fingerprint,
-            "code_fingerprint": code_digest,
-            "model_metadata": dict(model_metadata),
-            "generation_options": dict(generation_options),
-        }
+        _checkpoint_scope_identity(
+            campaign_id=campaign_id,
+            tier_id=tier.tier_id,
+            model=tier.model,
+            policy=tier.policy,
+            benchmark=benchmark,
+            selected_ids=selected_ids,
+            config_fingerprint=config_fingerprint,
+            code_digest=code_digest,
+            model_metadata=model_metadata,
+            generation_options=generation_options,
+        )
     )[:16]
     return root / "checkpoints" / f"{tier.tier_id}.scope-{scope}.json"
 
@@ -564,17 +609,31 @@ def _checkpoint_scope_matches(
     code_digest: str,
     model_metadata: Mapping[str, object],
 ) -> bool:
-    return (
-        checkpoint.campaign_id == spec.campaign_id
-        and checkpoint.tier_id == tier.tier_id
-        and checkpoint.benchmark_provenance == dict(benchmark)
-        and checkpoint.model == tier.model
-        and checkpoint.model_metadata == dict(model_metadata)
-        and checkpoint.generation_options == spec.generation_options_dict
-        and checkpoint.config_fingerprint == config_fingerprint
-        and checkpoint.code_fingerprint == code_digest
-        and checkpoint.selected_ids == tuple(selected_ids)
+    actual = _checkpoint_scope_identity(
+        campaign_id=checkpoint.campaign_id,
+        tier_id=checkpoint.tier_id,
+        model=checkpoint.model,
+        policy=checkpoint.policy,
+        benchmark=checkpoint.benchmark_provenance,
+        selected_ids=checkpoint.selected_ids,
+        config_fingerprint=checkpoint.config_fingerprint,
+        code_digest=checkpoint.code_fingerprint,
+        model_metadata=checkpoint.model_metadata,
+        generation_options=checkpoint.generation_options,
     )
+    expected = _checkpoint_scope_identity(
+        campaign_id=spec.campaign_id,
+        tier_id=tier.tier_id,
+        model=tier.model,
+        policy=tier.policy,
+        benchmark=benchmark,
+        selected_ids=selected_ids,
+        config_fingerprint=config_fingerprint,
+        code_digest=code_digest,
+        model_metadata=model_metadata,
+        generation_options=spec.generation_options_dict,
+    )
+    return actual == expected and all(row.policy == tier.policy for row in checkpoint.rows)
 
 
 @dataclass(frozen=True)
@@ -750,6 +809,10 @@ def run_campaign(
     if not examples:
         raise ValueError("examples must be non-empty")
     for tier in spec.tiers:
+        if len(examples) < tier.sample_size:
+            raise ValueError(
+                f"tier {tier.tier_id} requires {tier.sample_size} examples, only {len(examples)} available"
+            )
         metadata = model_metadata.get(tier.model)
         if (
             not isinstance(metadata, Mapping)
@@ -784,8 +847,10 @@ def run_campaign(
         checkpoint_path = default_checkpoint_path
         scoped_checkpoint_path = _checkpoint_scope_path(
             root,
+            campaign_id=spec.campaign_id,
             tier=tier,
             benchmark=benchmark,
+            selected_ids=selected_ids,
             config_fingerprint=config_digest,
             code_digest=code_digest,
             model_metadata=metadata,
@@ -834,55 +899,62 @@ def run_campaign(
             # cannot destroy the evidence needed for audit recovery.
             checkpoint_path = scoped_checkpoint_path
 
-        lm = lm_factory(tier.model, spec.generation_options_dict) if lm_factory else _default_lm(tier.model, spec.generation_options_dict)
         config_rows: dict[str, CampaignRow] = dict(checkpoint_rows)
+        lm: LMClient | None = None
         consecutive_failures = 0
         tier_interrupted = False
         pause_reason: str | None = None
-        with AutoHarness(config=config, lm=lm) as harness:
-            for example in cohort:
-                try:
-                    free_bytes = shutil.disk_usage(root).free
-                except OSError as exc:
-                    free_bytes = 0
-                    pause_reason = f"disk_usage_error:{type(exc).__name__}"
-                if free_bytes < spec.min_free_bytes:
-                    pause_reason = pause_reason or "unsafe_disk_pressure"
-                    tier_interrupted = True
-                    break
-                prior = config_rows.get(example.example_id)
-                if prior is not None and prior.status == "complete":
-                    continue
-                started = time.perf_counter()
-                try:
+        for example in cohort:
+            prior = config_rows.get(example.example_id)
+            if prior is not None and prior.status == "complete":
+                continue
+            try:
+                free_bytes = shutil.disk_usage(root).free
+            except OSError as exc:
+                free_bytes = 0
+                pause_reason = f"disk_usage_error:{type(exc).__name__}"
+            if free_bytes < spec.min_free_bytes:
+                pause_reason = pause_reason or "unsafe_disk_pressure"
+                tier_interrupted = True
+                break
+            if lm is None:
+                lm = (
+                    lm_factory(tier.model, spec.generation_options_dict)
+                    if lm_factory
+                    else _default_lm(tier.model, spec.generation_options_dict)
+                )
+            started = time.perf_counter()
+            try:
+                with AutoHarness(config=config, lm=lm) as harness:
                     output = harness.run(example)
-                    row = _make_complete_row(
-                        tier=tier,
-                        example=example,
-                        output=output,
-                        latency_seconds=time.perf_counter() - started,
-                    )
-                    consecutive_failures = 0
-                except Exception as exc:  # live model failures are accounted, never hidden
-                    row = _make_failed_row(tier=tier, example=example, error=exc)
-                    consecutive_failures += 1
-                config_rows[example.example_id] = row
-                CampaignCheckpoint(
-                    campaign_id=spec.campaign_id,
-                    tier_id=tier.tier_id,
-                    benchmark_provenance=benchmark,
-                    model=tier.model,
-                    model_metadata=metadata,
-                    generation_options=spec.generation_options_dict,
-                    config_fingerprint=config_digest,
-                    code_fingerprint=code_digest,
-                    selected_ids=selected_ids,
-                    rows=tuple(config_rows.values()),
-                ).write(checkpoint_path)
-                if consecutive_failures >= spec.max_consecutive_failures:
-                    pause_reason = f"repeated_model_failures:{spec.max_consecutive_failures}"
-                    tier_interrupted = True
-                    break
+                row = _make_complete_row(
+                    tier=tier,
+                    example=example,
+                    output=output,
+                    latency_seconds=time.perf_counter() - started,
+                )
+                consecutive_failures = 0
+            except Exception as exc:  # live model failures are accounted, never hidden
+                row = _make_failed_row(tier=tier, example=example, error=exc)
+                consecutive_failures += 1
+            config_rows[example.example_id] = row
+            CampaignCheckpoint(
+                campaign_id=spec.campaign_id,
+                tier_id=tier.tier_id,
+                benchmark_provenance=benchmark,
+                model=tier.model,
+                model_metadata=metadata,
+                generation_options=spec.generation_options_dict,
+                config_fingerprint=config_digest,
+                code_fingerprint=code_digest,
+                selected_ids=selected_ids,
+                rows=tuple(config_rows.values()),
+                policy=tier.policy,
+            ).write(checkpoint_path)
+            if consecutive_failures >= spec.max_consecutive_failures:
+                pause_reason = f"repeated_model_failures:{spec.max_consecutive_failures}"
+                tier_interrupted = True
+                break
 
         rows_list: list[CampaignRow] = []
         for example in cohort:

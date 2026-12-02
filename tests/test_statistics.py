@@ -1,5 +1,7 @@
 """Tests for reproducible uncertainty estimates and sample accounting."""
 
+import math
+
 import pytest
 
 from src.evaluation.statistics import (
@@ -73,6 +75,38 @@ class TestBootstrapMean:
         with pytest.raises(ValueError, match="collide"):
             clustered_bootstrap_mean({1: [0.1], "1": [0.2]})
 
+    def test_stratified_standard_error_uses_stratified_resampling_design(self):
+        constant_strata = stratified_bootstrap_mean(
+            {"low": [0.0, 0.0], "high": [10.0, 10.0]},
+            resamples=200,
+            seed=3,
+        )
+        assert constant_strata.estimate == pytest.approx(5.0)
+        assert constant_strata.low == pytest.approx(5.0)
+        assert constant_strata.high == pytest.approx(5.0)
+        assert constant_strata.standard_deviation > 0.0
+        assert constant_strata.standard_error == 0.0
+        assert stratified_bootstrap_mean({"only": [3.0]}, resamples=50).standard_error == 0.0
+        assert stratified_bootstrap_mean({"a": [0.0, 1.0]}, resamples=1).standard_error == 0.0
+
+    def test_clustered_standard_error_is_invariant_to_within_cluster_duplication(self):
+        base = clustered_bootstrap_mean(
+            {"a": [0.0], "b": [1.0], "c": [2.0]},
+            resamples=300,
+            seed=7,
+        )
+        duplicated = clustered_bootstrap_mean(
+            {"a": [0.0] * 10, "b": [1.0] * 10, "c": [2.0] * 10},
+            resamples=300,
+            seed=7,
+        )
+        assert base.standard_error > 0.0
+        assert duplicated.standard_error == pytest.approx(base.standard_error)
+        assert duplicated.low == pytest.approx(base.low)
+        assert duplicated.high == pytest.approx(base.high)
+        assert clustered_bootstrap_mean({"only": [0.0, 10.0]}, resamples=50).standard_error == 0.0
+        assert clustered_bootstrap_mean({"a": [0.0], "b": [1.0]}, resamples=1).standard_error == 0.0
+
 
 class TestRatesAndPairedComparisons:
     def test_wilson_interval_is_bounded_and_contains_rate(self):
@@ -116,6 +150,25 @@ class TestRatesAndPairedComparisons:
         assert comparison.left_success_right_failure == 3
         assert comparison.left_failure_right_success == 1
         assert comparison.p_value == pytest.approx(0.625)
+
+    def test_mcnemar_handles_large_discordant_counts_without_overflow(self):
+        one_sided = exact_paired_binary([1] * 1024, [0] * 1024)
+        assert one_sided.left_success_right_failure == 1024
+        assert one_sided.left_failure_right_success == 0
+        assert one_sided.delta == pytest.approx(1.0)
+        assert one_sided.p_value == math.ldexp(1.0, -1023)
+        assert one_sided.p_value > 0.0
+
+        balanced = exact_paired_binary([1] * 512 + [0] * 512, [0] * 512 + [1] * 512)
+        assert balanced.p_value == 1.0
+
+        skewed = exact_paired_binary([1] * 600 + [0] * 500, [0] * 600 + [1] * 500)
+        mirrored = exact_paired_binary([0] * 600 + [1] * 500, [1] * 600 + [0] * 500)
+        assert 0.0 < skewed.p_value < 0.01
+        assert skewed.p_value == pytest.approx(mirrored.p_value)
+
+        extreme = exact_paired_binary([1] * 1200, [0] * 1200)
+        assert extreme.p_value == 0.0
 
     def test_clustered_paired_comparison_uses_clusters_for_uncertainty(self):
         result = clustered_paired_comparison(

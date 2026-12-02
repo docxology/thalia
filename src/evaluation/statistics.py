@@ -23,6 +23,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Any, Iterable, Mapping, Sequence
 
 
@@ -335,6 +336,7 @@ def stratified_bootstrap_mean(
     if len(flattened) == 1:
         low = high = median = estimate
         used_resamples = 0
+        standard_error = 0.0
     else:
         rng = random.Random(seed)
         means: list[float] = []
@@ -347,6 +349,7 @@ def stratified_bootstrap_mean(
         high = _quantile(means, 1.0 - alpha / 2.0)
         median = _quantile(sorted(flattened), 0.5)
         used_resamples = resamples
+        standard_error = _sample_sd(means) if used_resamples > 1 else 0.0
     sd = _sample_sd(flattened)
     return StatisticalEstimate(
         estimate=estimate,
@@ -358,7 +361,7 @@ def stratified_bootstrap_mean(
         seed=seed,
         resamples=used_resamples,
         standard_deviation=sd,
-        standard_error=sd / math.sqrt(len(flattened)),
+        standard_error=standard_error,
         median=median,
         unit=unit,
         strata=tuple(sorted(strata)),
@@ -385,6 +388,7 @@ def clustered_bootstrap_mean(
     if len(clusters) == 1:
         low = high = median = estimate
         used_resamples = 0
+        standard_error = 0.0
     else:
         keys = tuple(sorted(clusters))
         rng = random.Random(seed)
@@ -399,6 +403,7 @@ def clustered_bootstrap_mean(
         high = _quantile(means, 1.0 - alpha / 2.0)
         median = _quantile(sorted(flattened), 0.5)
         used_resamples = resamples
+        standard_error = _sample_sd(means) if used_resamples > 1 else 0.0
     sd = _sample_sd(flattened)
     return StatisticalEstimate(
         estimate=estimate,
@@ -410,7 +415,7 @@ def clustered_bootstrap_mean(
         seed=seed,
         resamples=used_resamples,
         standard_deviation=sd,
-        standard_error=sd / math.sqrt(len(flattened)),
+        standard_error=standard_error,
         median=median,
         unit=unit,
         cluster_count=len(clusters),
@@ -469,9 +474,15 @@ def exact_paired_binary(left: Iterable[bool | int], right: Iterable[bool | int])
     if discordant == 0:
         p_value = 1.0
     else:
-        lower = sum(math.comb(discordant, k) for k in range(0, min(b, c) + 1))
-        upper = sum(math.comb(discordant, k) for k in range(max(b, c), discordant + 1))
-        p_value = min(1.0, 2.0 * min(lower, upper) / (2.0**discordant))
+        smaller = min(b, c)
+        term = 1
+        tail = 1
+        for k in range(1, smaller + 1):
+            term = term * (discordant - k + 1) // k
+            tail += term
+        numerator = 2 * tail
+        denominator = 1 << discordant
+        p_value = 1.0 if numerator >= denominator else float(Fraction(numerator, denominator))
     delta = sum(left_values) / len(left_values) - sum(right_values) / len(right_values)
     return PairedBinaryComparison(len(left_values), b, c, delta, p_value)
 
