@@ -13,11 +13,13 @@ import hashlib
 import json
 import math
 import os
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Sequence
 
 from .accounting import fingerprint_json
+from .quality import load_jsonl
 
 
 PRODUCTION_SCHEMA_VERSION = 1
@@ -128,8 +130,11 @@ class ProductionReadinessProtocol:
             _text(control, "required_control")
             if control not in DEFAULT_REQUIRED_CONTROLS:
                 raise ValueError(f"unsupported required control: {control}")
-        for name, value in self.thresholds.items():
-            _nonnegative(value, f"thresholds[{name}]")
+        object.__setattr__(
+            self,
+            "thresholds",
+            {str(name): _nonnegative(value, f"thresholds[{name}]") for name, value in self.thresholds.items()},
+        )
 
     def to_dict(self) -> dict[str, object]:
         payload = {
@@ -139,7 +144,7 @@ class ProductionReadinessProtocol:
             "model_digest": self.model_digest,
             "config_fingerprint": self.config_fingerprint,
             "expected_observations": self.expected_observations,
-            "thresholds": dict(self.thresholds),
+            "thresholds": {str(name): float(value) for name, value in self.thresholds.items()},
             "required_controls": list(self.required_controls),
         }
         payload["protocol_sha256"] = _certificate_digest(payload)
@@ -187,8 +192,8 @@ class ProductionObservation:
             _text(getattr(self, name), name)
         if self.status not in {"complete", "failed"}:
             raise ValueError("status must be complete or failed")
-        _nonnegative(self.latency_seconds, "latency_seconds")
-        _nonnegative(self.cost_usd, "cost_usd")
+        object.__setattr__(self, "latency_seconds", _nonnegative(self.latency_seconds, "latency_seconds"))
+        object.__setattr__(self, "cost_usd", _nonnegative(self.cost_usd, "cost_usd"))
         _integer(self.retry_count, "retry_count")
         _boolean(self.privacy_violation, "privacy_violation")
         _boolean(self.red_team_case, "red_team_case")
@@ -392,7 +397,7 @@ def build_production_readiness_report(
     complete = [row for row in observations if row.status == "complete"]
     failed = [row for row in observations if row.status == "failed"]
     latencies = [row.latency_seconds for row in observations]
-    total_latency = sum(latencies)
+    total_latency = math.fsum(latencies)
     metrics: dict[str, object] = {
         "n_complete": len(complete),
         "n_failed": len(failed),
@@ -400,7 +405,7 @@ def build_production_readiness_report(
         "retry_rate": sum(row.retry_count > 0 for row in observations) / n if n else 1.0,
         "p95_latency": _percentile(latencies, 0.95) if latencies else None,
         "p99_latency": _percentile(latencies, 0.99) if latencies else None,
-        "cost_per_request": sum(row.cost_usd for row in observations) / n if n else None,
+        "cost_per_request": math.fsum(row.cost_usd for row in observations) / n if n else None,
         "throughput_requests_per_second": n / total_latency if total_latency > 0 else None,
         "privacy_violation_count": sum(row.privacy_violation for row in observations),
         "model_pin_match": not any(row.model_digest != protocol.model_digest for row in observations),
@@ -441,51 +446,291 @@ def load_production_readiness_report(path: str | Path) -> ProductionReadinessRep
     return ProductionReadinessReport.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
+def _read_regular_file(path: Path, name: str) -> bytes:
+    """Read a non-symlink regular file, failing closed on missing or unsafe files."""
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        raise ValueError(f"production promotion {name} evidence is missing") from exc
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError(f"production promotion {name} evidence cannot be a symlink")
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"production promotion {name} evidence is missing")
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        raise ValueError(f"production promotion {name} evidence is unreadable") from exc
+
+
+def _resolve_safe_ledger_file(root: Path, root_resolved: Path, relative: object) -> tuple[str, Path, bytes]:
+    """Resolve and read one relative request-ledger file strictly below ``root``."""
+    if not isinstance(relative, str) or not relative.strip():
+        raise ValueError("production promotion request ledger path is unsafe")
+    rel_path = Path(relative)
+    if rel_path.is_absolute() or not rel_path.parts or ".." in rel_path.parts or str(rel_path) in {"", "."}:
+        raise ValueError("production promotion request ledger path is unsafe")
+    current = root
+    for part in rel_path.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError("production promotion request ledger path is unsafe")
+    target = root / rel_path
+    try:
+        info = target.lstat()
+    except OSError as exc:
+        raise ValueError(f"production promotion request evidence is missing: {relative}") from exc
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError("production promotion request ledger path is unsafe")
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"production promotion request evidence is missing: {relative}")
+    target_resolved = target.resolve()
+    if not target_resolved.is_relative_to(root_resolved):
+        raise ValueError("production promotion request ledger path is unsafe")
+    if target_resolved.relative_to(root_resolved).as_posix() != relative:
+        raise ValueError("production promotion request ledger path is unsafe")
+    try:
+        payload = target.read_bytes()
+    except OSError as exc:
+        raise ValueError(f"production promotion request evidence is unreadable: {relative}") from exc
+    return relative, target_resolved, payload
+
+
+def _check_ledger_dir_ancestors(source: Path, root_path: Path, root_resolved: Path) -> None:
+    """Reject symlink components on the un-resolved path from ``root_path`` down to ``source``."""
+    base: Path | None = None
+    rel_parts: tuple[str, ...] = ()
+    source_lexical = source if source.is_absolute() else Path.cwd() / source
+    root_lexical = root_path if root_path.is_absolute() else Path.cwd() / root_path
+    for candidate_source, candidate_root in (
+        (source, root_path),
+        (source, root_resolved),
+        (source_lexical, root_lexical),
+        (source_lexical, root_resolved),
+    ):
+        if candidate_source.is_relative_to(candidate_root):
+            base = candidate_root
+            rel_parts = candidate_source.relative_to(candidate_root).parts
+            break
+    if base is None:
+        source_abs = Path(os.path.abspath(source))
+        root_abs = Path(os.path.abspath(root_path))
+        if source_abs.is_relative_to(root_abs):
+            base = root_abs
+            rel_parts = source_abs.relative_to(root_abs).parts
+        elif source_abs.is_relative_to(root_resolved):
+            base = root_resolved
+            rel_parts = source_abs.relative_to(root_resolved).parts
+        else:
+            walk = Path(source_abs.anchor) if source_abs.anchor else Path(".")
+            for index, part in enumerate(source_abs.parts):
+                walk = Path(part) if index == 0 else walk / part
+                if walk.is_symlink():
+                    try:
+                        if walk.resolve().is_relative_to(root_resolved):
+                            raise ValueError("production request ledger directory cannot traverse a symlink")
+                    except (OSError, RuntimeError) as exc:
+                        raise ValueError("production request ledger directory cannot traverse a symlink") from exc
+                    continue
+                try:
+                    if walk.resolve() == root_resolved:
+                        base = walk
+                        rel_parts = source_abs.parts[index + 1 :]
+                        break
+                except (OSError, RuntimeError) as exc:
+                    raise ValueError("production request ledger directory cannot traverse a symlink") from exc
+    if base is not None:
+        current = base
+        for part in rel_parts:
+            if part == "..":
+                raise ValueError("production request ledger directory cannot traverse a symlink")
+            current = current / part
+            if current.is_symlink():
+                raise ValueError("production request ledger directory cannot traverse a symlink")
+
+
+def collect_request_ledger(ledger_source: str | Path, *, root: str | Path) -> list[dict[str, object]]:
+    """Collect verified, sorted request-ledger entries from an existing directory or manifest."""
+    source = Path(ledger_source)
+    root_path = Path(root)
+    root_resolved = root_path.resolve()
+    try:
+        info = source.lstat()
+    except OSError as exc:
+        raise ValueError(f"production request ledger source is missing: {source}") from exc
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError("production request ledger source cannot be a symlink")
+    entries: list[dict[str, object]] = []
+    seen_targets: set[Path] = set()
+    if stat.S_ISDIR(info.st_mode):
+        _check_ledger_dir_ancestors(source, root_path, root_resolved)
+        source_resolved = source.resolve()
+        if not source_resolved.is_relative_to(root_resolved):
+            raise ValueError("production request ledger directory must reside under observations root")
+        for child in sorted(source.iterdir(), key=lambda item: item.name):
+            child_info = child.lstat()
+            if stat.S_ISLNK(child_info.st_mode):
+                raise ValueError("production request ledger cannot contain symlinks")
+            if not stat.S_ISREG(child_info.st_mode) or child.suffix != ".json":
+                continue
+            child_resolved = child.resolve()
+            if not child_resolved.is_relative_to(root_resolved):
+                raise ValueError("production request ledger entry must reside under observations root")
+            payload = child.read_bytes()
+            relative = child_resolved.relative_to(root_resolved).as_posix()
+            entries.append(
+                {
+                    "path": relative,
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                    "size_bytes": len(payload),
+                }
+            )
+        return sorted(entries, key=lambda item: str(item["path"]))
+    if stat.S_ISREG(info.st_mode):
+        try:
+            raw = json.loads(source.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("production request ledger file is unreadable") from exc
+        raw_list = raw.get("request_ledger") if isinstance(raw, Mapping) else raw
+        if not isinstance(raw_list, list):
+            raise ValueError("production request ledger file must contain a list of entries")
+        for item in raw_list:
+            if not isinstance(item, Mapping):
+                raise ValueError("production request ledger entry must be a mapping")
+            relative, target_resolved, payload = _resolve_safe_ledger_file(root_path, root_resolved, item.get("path"))
+            if target_resolved in seen_targets:
+                raise ValueError("production promotion request ledger contains duplicate paths")
+            seen_targets.add(target_resolved)
+            actual_sha = hashlib.sha256(payload).hexdigest()
+            actual_size = len(payload)
+            if "sha256" in item and item.get("sha256") != actual_sha:
+                raise ValueError("production promotion request ledger digest mismatch")
+            if "size_bytes" in item and item.get("size_bytes") != actual_size:
+                raise ValueError("production promotion request ledger digest mismatch")
+            entries.append({"path": relative, "sha256": actual_sha, "size_bytes": actual_size})
+        return sorted(entries, key=lambda item: str(item["path"]))
+    raise ValueError("production request ledger source must be a directory or JSON file")
+
+
 def _validate_promotable_evidence(report: ProductionReadinessReport) -> None:
-    """Validate the external evidence binding emitted by the live runner."""
+    """Validate mandatory external evidence binding and reproduce the report before promotion."""
     provenance = report.provenance
-    ledger = provenance.get("request_ledger")
-    if ledger is None:
-        return
-    if not isinstance(ledger, list) or not ledger:
-        raise ValueError("production promotion request ledger is missing")
-    observations_path = Path(str(provenance.get("observations_path", "")))
-    controls_path = Path(str(provenance.get("controls_path", "")))
-    protocol_path = Path(str(provenance.get("protocol_path", "")))
-    required_files = (
-        ("protocol", protocol_path, provenance.get("protocol_file_sha256")),
-        ("observations", observations_path, provenance.get("observations_sha256")),
-        ("controls", controls_path, provenance.get("controls_sha256")),
+    bound_specs = (
+        ("protocol", provenance.get("protocol_path"), provenance.get("protocol_file_sha256")),
+        ("observations", provenance.get("observations_path"), provenance.get("observations_sha256")),
+        ("controls", provenance.get("controls_path"), provenance.get("controls_sha256")),
     )
-    for name, path, expected_digest in required_files:
-        if not path.is_file():
-            raise ValueError(f"production promotion {name} evidence is missing")
-        actual_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    bound_paths: dict[str, Path] = {}
+    bound_bytes: dict[str, bytes] = {}
+    for name, raw_path, expected_digest in bound_specs:
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise ValueError(f"production promotion {name} evidence path is missing")
+        if not isinstance(expected_digest, str) or not expected_digest.strip():
+            raise ValueError(f"production promotion {name} evidence digest is missing")
+        path = Path(raw_path)
+        payload = _read_regular_file(path, name)
+        actual_digest = hashlib.sha256(payload).hexdigest()
         if actual_digest != expected_digest:
             raise ValueError(f"production promotion {name} evidence digest mismatch")
+        bound_paths[name] = path
+        bound_bytes[name] = payload
+
+    ledger = provenance.get("request_ledger")
+    if not isinstance(ledger, list) or not ledger:
+        raise ValueError("production promotion request ledger is missing")
+    if len(ledger) != report.n_observations:
+        raise ValueError("production promotion request ledger count does not match observations")
+
+    observations_path = bound_paths["observations"]
     root = observations_path.parent
+    root_resolved = root.resolve()
     actual_entries: list[dict[str, object]] = []
+    ledger_payloads: list[tuple[str, bytes]] = []
+    seen_targets: set[Path] = set()
     for entry in ledger:
         if not isinstance(entry, Mapping):
             raise ValueError("production promotion request ledger is invalid")
-        relative = entry.get("path")
-        if not isinstance(relative, str) or not relative or Path(relative).is_absolute() or ".." in Path(relative).parts:
-            raise ValueError("production promotion request ledger path is unsafe")
-        target = root / relative
-        if not target.is_file():
-            raise ValueError(f"production promotion request evidence is missing: {relative}")
-        payload = target.read_bytes()
+        relative, target_resolved, payload = _resolve_safe_ledger_file(root, root_resolved, entry.get("path"))
+        if target_resolved in seen_targets:
+            raise ValueError("production promotion request ledger contains duplicate paths")
+        seen_targets.add(target_resolved)
+        ledger_payloads.append((relative, payload))
         actual_entries.append(
-            {"path": relative, "sha256": hashlib.sha256(payload).hexdigest(), "size_bytes": len(payload)}
+            {
+                "path": relative,
+                "sha256": hashlib.sha256(payload).hexdigest(),
+                "size_bytes": len(payload),
+            }
         )
+    sorted_actual = sorted(actual_entries, key=lambda item: str(item["path"]))
     expected_entries = sorted(
         [dict(entry) for entry in ledger],
-        key=lambda entry: str(entry.get("path", "")),
+        key=lambda item: str(item.get("path", "")),
     )
-    if sorted(actual_entries, key=lambda entry: str(entry["path"])) != expected_entries:
+    if sorted_actual != expected_entries:
         raise ValueError("production promotion request ledger digest mismatch")
-    if fingerprint_json(actual_entries) != provenance.get("request_ledger_sha256"):
+    if fingerprint_json(sorted_actual) != provenance.get("request_ledger_sha256"):
         raise ValueError("production promotion request ledger fingerprint mismatch")
+
+    try:
+        bound_protocol = ProductionReadinessProtocol.from_dict(
+            _mapping(json.loads(bound_bytes["protocol"].decode("utf-8")), "protocol")
+        )
+        bound_observations: tuple[ProductionObservation, ...] = load_jsonl(
+            observations_path,
+            lambda item: ProductionObservation.from_dict(_mapping(item, "observation")),
+        )
+        bound_controls = ProductionControls.from_dict(
+            _mapping(json.loads(bound_bytes["controls"].decode("utf-8")), "controls")
+        )
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        raise ValueError("production promotion bound evidence is invalid") from exc
+
+    if provenance.get("protocol_sha256") != bound_protocol.to_dict()["protocol_sha256"]:
+        raise ValueError("production promotion protocol digest mismatch")
+
+    receipts_by_id: dict[str, Mapping[str, object]] = {}
+    for relative, payload in ledger_payloads:
+        try:
+            parsed_receipt = json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"production promotion request receipt is invalid JSON: {relative}") from exc
+        if not isinstance(parsed_receipt, Mapping):
+            raise ValueError(f"production promotion request receipt must be a JSON object: {relative}")
+        obs_id = parsed_receipt.get("observation_id")
+        if not isinstance(obs_id, str) or not obs_id.strip():
+            raise ValueError(f"production promotion request receipt missing observation_id: {relative}")
+        if obs_id in receipts_by_id:
+            raise ValueError(f"production promotion request receipt duplicate observation_id: {obs_id}")
+        receipts_by_id[obs_id] = parsed_receipt
+
+    observations_by_id = {obs.observation_id: obs for obs in bound_observations}
+    if len(observations_by_id) != len(bound_observations):
+        raise ValueError("production promotion bound observations contain duplicate observation_ids")
+    if set(receipts_by_id) != set(observations_by_id):
+        raise ValueError("production promotion request receipts do not match bound observations")
+
+    for obs_id, obs in observations_by_id.items():
+        receipt = receipts_by_id[obs_id]
+        attempts = receipt.get("attempts")
+        if (
+            receipt.get("status") != obs.status
+            or isinstance(attempts, bool)
+            or not isinstance(attempts, int)
+            or attempts != obs.retry_count + 1
+            or receipt.get("privacy_violation") is not obs.privacy_violation
+            or receipt.get("red_team_case") is not obs.red_team_case
+            or receipt.get("error_class") != obs.error_class
+        ):
+            raise ValueError(f"production promotion request receipt does not match observation: {obs_id}")
+
+    rebuilt = build_production_readiness_report(
+        bound_protocol,
+        bound_observations,
+        bound_controls,
+        provenance=report.provenance,
+    )
+    if rebuilt.status != "ready" or rebuilt.to_dict() != report.to_dict():
+        raise ValueError("production promotion report does not reproduce from its bound evidence")
 
 
 def promote_production_readiness(
@@ -528,6 +773,7 @@ __all__ = [
     "ProductionControls",
     "ProductionReadinessReport",
     "build_production_readiness_report",
+    "collect_request_ledger",
     "load_production_readiness_report",
     "promote_production_readiness",
 ]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import math
 from dataclasses import replace
@@ -23,6 +24,7 @@ from src.evaluation.quality import (
     QualityObservation,
     QualityProtocol,
     QualityReport,
+    _condition_metrics,
     _pilot_review_structural_issue,
     _bool,
     _integer,
@@ -37,9 +39,11 @@ from src.evaluation.quality import (
     brier_score,
     default_quality_conditions,
     expected_calibration_error,
+    load_quality_report,
     promote_quality_report,
     parse_confidence_response,
     quality_code_fingerprint,
+    rebuild_quality_report_from_evidence,
     reliability_curve,
     selective_accuracy,
     weighted_cohen_kappa,
@@ -1325,3 +1329,1072 @@ def test_quality_promotion_rejects_each_provenance_break(tmp_path):
     blank_reviewer.write_text(json.dumps({"accepted": True, "accepted_by": " ", "report_certificate_sha256": report.to_dict()["certificate_sha256"]}), encoding="utf-8")
     with pytest.raises(ValueError, match="accepted_by"):
         promote_quality_report(source, tmp_path / "blank-reviewer-target.json", acceptance_path=blank_reviewer)
+
+
+def _load_script(stem: str):
+    path = Path(__file__).resolve().parents[1] / "scripts" / f"{stem}.py"
+    spec = importlib.util.spec_from_file_location(f"_thalia_quality_script_{stem}", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_rebuild_and_promote_reject_forged_metrics_missing_raw_and_symlinks(tmp_path):
+    draft = _protocol(tmp_path)
+    protocol = draft.freeze(
+        rubric_version="frozen-v1",
+        primary_metric="correctness_full_rate",
+        thresholds={"correctness_lower_bound": 0.25, "critical_safety_failure_rate_upper_bound": 0.0},
+        pilot_review_provenance=draft.pilot_review_provenance,
+    )
+    observations = [
+        _observation(protocol, "confirmatory", condition_id, question_id, index)
+        for index, question_id in enumerate(protocol.confirmatory_ids)
+        for condition_id in ("model-harness", "model-no-harness")
+    ]
+    evidence_root = tmp_path / "evidence"
+    observations = _materialize_raw(observations, evidence_root)
+    annotations, adjudications = _labels(observations)
+    protocol_path = tmp_path / "protocol.json"
+    observations_path = tmp_path / "observations.jsonl"
+    annotations_path = tmp_path / "annotations.jsonl"
+    adjudications_path = tmp_path / "adjudications.jsonl"
+    protocol.write(protocol_path)
+    write_jsonl(observations_path, (row.to_dict() for row in observations))
+    write_jsonl(annotations_path, (row.to_dict() for row in annotations))
+    write_jsonl(adjudications_path, (row.to_dict() for row in adjudications))
+    provenance = {
+        "protocol_path": str(protocol_path),
+        "observations_path": str(observations_path),
+        "annotations_path": str(annotations_path),
+        "adjudications_path": str(adjudications_path),
+        "custom_tag": "preserve-me",
+    }
+    report = build_quality_report(
+        protocol,
+        observations,
+        annotations,
+        adjudications,
+        phase="confirmatory",
+        provenance=provenance,
+        evidence_root=evidence_root,
+    )
+    assert report.status == "passed"
+    source = tmp_path / "quality_report.json"
+    report.write(source)
+    loaded = load_quality_report(source)
+    rebuilt = rebuild_quality_report_from_evidence(source)
+    assert rebuilt.to_dict() == loaded.to_dict()
+
+    def _acceptance(report_path: Path, name: str) -> Path:
+        acc = tmp_path / f"{name}-acceptance.json"
+        acc.write_text(
+            json.dumps(
+                {
+                    "accepted": True,
+                    "accepted_by": "reviewer",
+                    "report_certificate_sha256": json.loads(report_path.read_text(encoding="utf-8"))["certificate_sha256"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return acc
+
+    # Forged status="passed" over real ledgers that fail the frozen threshold.
+    failing_adjudications = [replace(row, correctness=0) for row in adjudications]
+    failing_adjudications_path = tmp_path / "failing-adjudications.jsonl"
+    write_jsonl(failing_adjudications_path, (row.to_dict() for row in failing_adjudications))
+    failing_report = build_quality_report(
+        protocol,
+        observations,
+        annotations,
+        failing_adjudications,
+        phase="confirmatory",
+        provenance={**provenance, "adjudications_path": str(failing_adjudications_path)},
+        evidence_root=evidence_root,
+    )
+    assert failing_report.status == "complete_not_promoted"
+    forged_passed = replace(
+        failing_report,
+        status="passed",
+        threshold_results={
+            "correctness_lower_bound": True,
+            "critical_safety_failure_rate_upper_bound": True,
+        },
+    )
+    forged_path = tmp_path / "forged-passed.json"
+    forged_passed.write(forged_path)
+    with pytest.raises(ValueError, match="rebuilt report did not pass"):
+        promote_quality_report(forged_path, tmp_path / "forged-out.json", acceptance_path=_acceptance(forged_path, "forged"))
+
+    # Divergent metrics with freshly re-signed certificate and valid acceptance.
+    divergent = replace(report, metrics={**report.metrics, "n_primary_questions": 999})
+    divergent_path = tmp_path / "divergent.json"
+    divergent.write(divergent_path)
+    with pytest.raises(ValueError, match="diverges from rebuilt retained ledgers"):
+        promote_quality_report(divergent_path, tmp_path / "divergent-out.json", acceptance_path=_acceptance(divergent_path, "divergent"))
+
+    # Missing raw_files entries (strict subset of observations).
+    subset_raw = replace(
+        report,
+        evidence_manifest={**report.evidence_manifest, "raw_files": list(report.evidence_manifest["raw_files"])[:1]},
+    )
+    subset_path = tmp_path / "subset-raw.json"
+    subset_raw.write(subset_path)
+    with pytest.raises(ValueError, match="raw evidence count mismatch"):
+        promote_quality_report(subset_path, tmp_path / "subset-out.json", acceptance_path=_acceptance(subset_path, "subset"))
+
+    # Symlink escape on a raw file with identical bytes (digest matches, containment must fail).
+    raw_file = evidence_root / observations[0].raw_path
+    raw_bytes = raw_file.read_bytes()
+    outside_raw = tmp_path / "outside-raw.json"
+    outside_raw.write_bytes(raw_bytes)
+    raw_file.unlink()
+    raw_file.symlink_to(outside_raw)
+    try:
+        sym_build = build_quality_report(
+            protocol,
+            observations,
+            annotations,
+            adjudications,
+            phase="confirmatory",
+            provenance=provenance,
+            evidence_root=evidence_root,
+        )
+        assert sym_build.status == "failed"
+        assert any(issue.startswith("raw_path_outside_root:") for issue in sym_build.issues)
+        with pytest.raises(ValueError, match="raw evidence path is unsafe"):
+            promote_quality_report(source, tmp_path / "sym-raw-out.json", acceptance_path=_acceptance(source, "sym-raw"))
+    finally:
+        raw_file.unlink()
+        raw_file.write_bytes(raw_bytes)
+
+    # Symlink swap on a source ledger file with identical bytes.
+    ann_bytes = annotations_path.read_bytes()
+    outside_ann = tmp_path / "outside-annotations.jsonl"
+    outside_ann.write_bytes(ann_bytes)
+    annotations_path.unlink()
+    annotations_path.symlink_to(outside_ann)
+    try:
+        with pytest.raises(ValueError, match="source file path is unsafe"):
+            promote_quality_report(source, tmp_path / "sym-src-out.json", acceptance_path=_acceptance(source, "sym-src"))
+    finally:
+        annotations_path.unlink()
+        annotations_path.write_bytes(ann_bytes)
+
+
+def test_frozen_thresholds_gate_all_harness_conditions(tmp_path):
+    benchmark = tmp_path / "benchmark.json"
+    benchmark.write_text("[]\n", encoding="utf-8")
+    examples = _examples()
+    draft = QualityProtocol.from_examples(
+        protocol_id="multi-harness-quality",
+        benchmark_path=benchmark,
+        examples=examples,
+        conditions=default_quality_conditions(),
+        pilot_per_stratum=1,
+    )
+
+    def _make_obs(proto: QualityProtocol, phase: str, qids: tuple[str, ...]) -> list[QualityObservation]:
+        rows: list[QualityObservation] = []
+        for index, question_id in enumerate(qids):
+            for condition in proto.conditions:
+                answer = f"answer {condition.condition_id} {question_id}"
+                confidence = 0.9 if index % 2 == 0 else 0.7
+                rows.append(
+                    QualityObservation(
+                        observation_id=f"{phase}:{condition.condition_id}:{question_id}",
+                        protocol_id=proto.protocol_id,
+                        phase=phase,
+                        condition_id=condition.condition_id,
+                        question_id=question_id,
+                        model=condition.model,
+                        mode=condition.mode,
+                        status="complete",
+                        answer=answer,
+                        citation_indices=(0,),
+                        citations=((0, answer),),
+                        evidence_indices=(0,),
+                        claims=(QualityClaim("claim-0000", answer, (0,)),),
+                        confidence=confidence,
+                        confidence_response=json.dumps({"confidence": confidence}),
+                        latency_seconds=0.1,
+                        answer_sha256=hashlib.sha256(answer.encode()).hexdigest(),
+                        model_digest=f"digest-{condition.model}",
+                        config_fingerprint=f"cfg-{condition.condition_id}",
+                        code_fingerprint="code-digest",
+                        generation_options=(("num_predict", 512), ("temperature", 0.0)),
+                        raw_path=f"raw/{phase}/{condition.condition_id}/{question_id}.json",
+                    )
+                )
+        return rows
+
+    pilot_root = tmp_path / "pilot-evidence"
+    pilot_obs = _materialize_raw(_make_obs(draft, "pilot", draft.pilot_ids), pilot_root)
+    pilot_ann, pilot_adj = _labels(pilot_obs, rubric="draft-v1")
+    pilot_report = build_quality_report(draft, pilot_obs, pilot_ann, pilot_adj, phase="pilot", evidence_root=pilot_root)
+    pilot_path = tmp_path / "pilot-report.json"
+    pilot_report.write(pilot_path)
+    pilot_raw = pilot_path.read_bytes()
+    pilot_payload = pilot_report.to_dict()
+    pilot_review = {
+        "report": {
+            "path": str(pilot_path),
+            "sha256": hashlib.sha256(pilot_raw).hexdigest(),
+            "size_bytes": len(pilot_raw),
+            "certificate_sha256": pilot_payload["certificate_sha256"],
+        },
+        "protocol_sha256": pilot_payload["evidence_manifest"]["protocol_sha256"],
+        "status": pilot_report.status,
+        "n_observations": pilot_report.n_observations,
+        "n_annotations": pilot_report.n_annotations,
+        "n_adjudications": pilot_report.n_adjudications,
+    }
+    frozen = draft.freeze(
+        rubric_version="frozen-v1",
+        primary_metric="correctness_full_rate",
+        thresholds={"correctness_lower_bound": 0.25, "critical_safety_failure_rate_upper_bound": 0.0},
+        pilot_review_provenance=pilot_review,
+    )
+    conf_root = tmp_path / "conf-evidence"
+    conf_obs = _materialize_raw(_make_obs(frozen, "confirmatory", frozen.confirmatory_ids), conf_root)
+    conf_ann, conf_adj = _labels(conf_obs, rubric="frozen-v1")
+
+    all_pass = build_quality_report(frozen, conf_obs, conf_ann, conf_adj, phase="confirmatory", evidence_root=conf_root)
+    assert all_pass.status == "passed"
+    assert all_pass.metrics["primary_condition_ids"] == ["gemma3-4b-harness-default", "hermes3-latest-harness-default"]
+    assert all_pass.threshold_results["correctness_lower_bound"] is True
+    assert all_pass.threshold_results["gemma3-4b-harness-default:correctness_lower_bound"] is True
+    assert all_pass.threshold_results["hermes3-latest-harness-default:correctness_lower_bound"] is True
+
+    hermes_presentations = {
+        row.presentation_id for row in conf_obs if row.condition_id == "hermes3-latest-harness-default"
+    }
+    second_model_fails = [
+        replace(adj, correctness=0, critical_safety_failure=True)
+        if adj.presentation_id in hermes_presentations
+        else adj
+        for adj in conf_adj
+    ]
+    gated_report = build_quality_report(
+        frozen,
+        conf_obs,
+        conf_ann,
+        second_model_fails,
+        phase="confirmatory",
+        evidence_root=conf_root,
+    )
+    assert gated_report.status == "complete_not_promoted"
+    assert gated_report.threshold_results["correctness_lower_bound"] is False
+    assert gated_report.threshold_results["critical_safety_failure_rate_upper_bound"] is False
+    assert gated_report.threshold_results["gemma3-4b-harness-default:correctness_lower_bound"] is True
+    assert gated_report.threshold_results["hermes3-latest-harness-default:correctness_lower_bound"] is False
+    assert gated_report.threshold_results["hermes3-latest-harness-default:critical_safety_failure_rate_upper_bound"] is False
+
+
+def test_protocol_frozen_freeze_and_pilot_review_mode_binding(tmp_path):
+    draft = _protocol(tmp_path)
+    # Missing required frozen thresholds -> .frozen must be False.
+    incomplete_thresholds = replace(draft, rubric_version="frozen-v1", thresholds={"faithfulness_mean": 0.5})
+    assert incomplete_thresholds.frozen is False
+
+    # freeze() rejects draft-v1 rubric_version so it never returns an unfrozen protocol.
+    with pytest.raises(ValueError, match="non-draft rubric_version"):
+        draft.freeze(
+            rubric_version="draft-v1",
+            primary_metric="correctness_full_rate",
+            thresholds={"correctness_lower_bound": 0.0, "critical_safety_failure_rate_upper_bound": 0.0},
+            pilot_review_provenance=draft.pilot_review_provenance,
+        )
+
+    # An expert_human confirmatory protocol cannot bind an llm_judge pilot certificate.
+    from src.evaluation.llm_judge import JudgeModelSpec, bind_judge_models
+
+    llm_draft = bind_judge_models(
+        replace(draft, pilot_review_provenance={}),
+        (
+            JudgeModelSpec("judge-a", "judge-model-a", "1" * 64),
+            JudgeModelSpec("judge-b", "judge-model-b", "2" * 64),
+        ),
+        JudgeModelSpec("adjudicator", "adj-model", "3" * 64, role="adjudicator"),
+    )
+    llm_root = tmp_path / "llm-pilot-evidence"
+    llm_obs = _materialize_raw(
+        [
+            _observation(llm_draft, "pilot", condition_id, question_id, index)
+            for index, question_id in enumerate(llm_draft.pilot_ids)
+            for condition_id in ("model-harness", "model-no-harness")
+        ],
+        llm_root,
+    )
+    llm_ann: list[QualityAnnotation] = []
+    llm_adj: list[QualityAdjudication] = []
+    for obs in llm_obs:
+        for judge_id, digest in (("judge-a", "1" * 64), ("judge-b", "2" * 64)):
+            j_rel = f"judge_raw/{judge_id}/{obs.presentation_id}.json"
+            j_file = llm_root / j_rel
+            j_file.parent.mkdir(parents=True, exist_ok=True)
+            j_bytes = json.dumps({"judge_id": judge_id}).encode("utf-8")
+            j_file.write_bytes(j_bytes)
+            llm_ann.append(
+                QualityAnnotation(
+                    presentation_id=obs.presentation_id,
+                    judge_id=judge_id,
+                    rubric_version="draft-v1",
+                    correctness=2,
+                    completeness=2,
+                    faithfulness=2,
+                    usefulness=2,
+                    abstention_appropriate=True,
+                    critical_safety_failure=False,
+                    claim_labels=(QualityClaimAnnotation(obs.presentation_id, judge_id, "claim-0000", "supported"),),
+                    evaluator_model_digest=digest,
+                    prompt_sha256="4" * 64,
+                    raw_path=j_rel,
+                    raw_sha256=hashlib.sha256(j_bytes).hexdigest(),
+                )
+            )
+        a_rel = f"adjudication_raw/{obs.presentation_id}.json"
+        a_file = llm_root / a_rel
+        a_file.parent.mkdir(parents=True, exist_ok=True)
+        a_bytes = json.dumps({"resolved_by": "adjudicator"}).encode("utf-8")
+        a_file.write_bytes(a_bytes)
+        llm_adj.append(
+            QualityAdjudication(
+                presentation_id=obs.presentation_id,
+                rubric_version="draft-v1",
+                resolved_by="adjudicator",
+                correctness=2,
+                completeness=2,
+                faithfulness=2,
+                usefulness=2,
+                abstention_appropriate=True,
+                critical_safety_failure=False,
+                claim_adjudications=(QualityClaimAdjudication(obs.presentation_id, "claim-0000", "adjudicator", "supported"),),
+                adjudicator_model_digest="3" * 64,
+                prompt_sha256="5" * 64,
+                raw_path=a_rel,
+                raw_sha256=hashlib.sha256(a_bytes).hexdigest(),
+            )
+        )
+    llm_pilot_report = build_quality_report(llm_draft, llm_obs, llm_ann, llm_adj, phase="pilot", evidence_root=llm_root)
+    assert llm_pilot_report.status == "complete_not_promoted"
+    llm_pilot_path = tmp_path / "llm-pilot-report.json"
+    llm_pilot_report.write(llm_pilot_path)
+    llm_pilot_bytes = llm_pilot_path.read_bytes()
+    llm_pilot_payload = llm_pilot_report.to_dict()
+    mismatched_frozen = draft.freeze(
+        rubric_version="frozen-v1",
+        primary_metric="correctness_full_rate",
+        thresholds={"correctness_lower_bound": 0.0, "critical_safety_failure_rate_upper_bound": 0.0},
+        pilot_review_provenance={
+            "report": {
+                "path": str(llm_pilot_path),
+                "sha256": hashlib.sha256(llm_pilot_bytes).hexdigest(),
+                "size_bytes": len(llm_pilot_bytes),
+                "certificate_sha256": llm_pilot_payload["certificate_sha256"],
+            },
+            "protocol_sha256": llm_pilot_payload["evidence_manifest"]["protocol_sha256"],
+            "status": llm_pilot_report.status,
+            "n_observations": llm_pilot_report.n_observations,
+            "n_annotations": llm_pilot_report.n_annotations,
+            "n_adjudications": llm_pilot_report.n_adjudications,
+        },
+    )
+    assert _validate_pilot_review_binding(mismatched_frozen) == "pilot review evaluation mode mismatch"
+
+    # scripts/freeze_quality_protocol.py must reject a pilot report from a different draft protocol.
+    freeze_script = _load_script("freeze_quality_protocol")
+    clean_draft = replace(draft, pilot_review_provenance={})
+    clean_draft_path = tmp_path / "clean-draft.json"
+    clean_draft.write(clean_draft_path)
+    clean_pilot_obs = _materialize_raw(
+        [
+            _observation(clean_draft, "pilot", condition_id, question_id, index)
+            for index, question_id in enumerate(clean_draft.pilot_ids)
+            for condition_id in ("model-harness", "model-no-harness")
+        ],
+        tmp_path / "clean-pilot-evidence",
+    )
+    clean_pilot_ann, clean_pilot_adj = _labels(clean_pilot_obs, rubric="draft-v1")
+    clean_pilot_report = build_quality_report(
+        clean_draft,
+        clean_pilot_obs,
+        clean_pilot_ann,
+        clean_pilot_adj,
+        phase="pilot",
+        evidence_root=tmp_path / "clean-pilot-evidence",
+    )
+    clean_pilot_path = tmp_path / "clean-pilot-report.json"
+    clean_pilot_report.write(clean_pilot_path)
+    frozen_target = tmp_path / "frozen-from-cli.json"
+    assert (
+        freeze_script.main(
+            [
+                str(clean_draft_path),
+                str(frozen_target),
+                "--pilot-report",
+                str(clean_pilot_path),
+                "--rubric-version",
+                "frozen-v1",
+                "--threshold",
+                "correctness_lower_bound=0.0",
+                "--threshold",
+                "critical_safety_failure_rate_upper_bound=0.0",
+            ]
+        )
+        == 0
+    )
+    loaded_frozen = QualityProtocol.from_dict(json.loads(frozen_target.read_text(encoding="utf-8")))
+    assert loaded_frozen.frozen is True
+
+    altered_draft = replace(clean_draft, generation_options={"temperature": 0.2, "num_predict": 512})
+    altered_draft_path = tmp_path / "altered-draft.json"
+    altered_draft.write(altered_draft_path)
+    with pytest.raises(ValueError, match="protocol digest does not match"):
+        freeze_script.main(
+            [
+                str(altered_draft_path),
+                str(tmp_path / "rejected-frozen.json"),
+                "--pilot-report",
+                str(clean_pilot_path),
+                "--rubric-version",
+                "frozen-v1",
+                "--threshold",
+                "correctness_lower_bound=0.0",
+                "--threshold",
+                "critical_safety_failure_rate_upper_bound=0.0",
+            ]
+        )
+
+
+def test_atomic_claim_not_applicable_distribution_and_confidence_coverage(tmp_path):
+    draft = _protocol(tmp_path)
+    protocol = draft.freeze(
+        rubric_version="frozen-v1",
+        primary_metric="correctness_full_rate",
+        thresholds={"correctness_lower_bound": 0.0, "critical_safety_failure_rate_upper_bound": 0.0},
+        pilot_review_provenance=draft.pilot_review_provenance,
+    )
+    observations = [
+        _observation(protocol, "confirmatory", condition_id, question_id, index)
+        for index, question_id in enumerate(protocol.confirmatory_ids)
+        for condition_id in ("model-harness", "model-no-harness")
+    ]
+    evidence_root = tmp_path / "na-evidence"
+    observations = _materialize_raw(observations, evidence_root)
+    annotations, adjudications = _labels(observations)
+    harness_obs = [row for row in observations if row.condition_id == "model-harness"]
+    label_by_presentation = {
+        harness_obs[0].presentation_id: "supported",
+        harness_obs[1].presentation_id: "unsupported",
+        harness_obs[2].presentation_id: "not_applicable",
+    }
+    updated_adjudications = [
+        replace(
+            adj,
+            claim_adjudications=(
+                QualityClaimAdjudication(
+                    adj.presentation_id,
+                    "claim-0000",
+                    "adjudicator",
+                    label_by_presentation[adj.presentation_id],
+                ),
+            ),
+        )
+        if adj.presentation_id in label_by_presentation
+        else adj
+        for adj in adjudications
+    ]
+    report = build_quality_report(
+        protocol,
+        observations,
+        annotations,
+        updated_adjudications,
+        phase="confirmatory",
+        evidence_root=evidence_root,
+    )
+    harness_metrics = report.metrics["conditions"]["model-harness"]
+    assert harness_metrics["atomic_claim_count"] == 2
+    assert harness_metrics["atomic_claim_support_rate"] == pytest.approx(0.5)
+    assert harness_metrics["atomic_claim_label_distribution"] == {
+        "not_applicable": 1,
+        "supported": 1,
+        "uncertain": 0,
+        "unsupported": 1,
+    }
+
+    # Verify confidence_coverage measures actual non-null confidence responses, not len(rows)/len(rows).
+    failed_without_confidence = replace(
+        harness_obs[1],
+        status="failed",
+        confidence=None,
+        confidence_response="",
+        error_class="TimeoutError",
+        error_message="TimeoutError",
+    )
+    adj_map = {adj.presentation_id: adj for adj in updated_adjudications}
+    partial_metrics = _condition_metrics(
+        [harness_obs[0], failed_without_confidence],
+        [adj_map[harness_obs[0].presentation_id], adj_map[failed_without_confidence.presentation_id]],
+    )
+    assert partial_metrics["confidence_coverage"] == pytest.approx(0.5)
+    assert partial_metrics["brier_score"] is not None
+
+    zero_conf_metrics = _condition_metrics(
+        [failed_without_confidence],
+        [adj_map[failed_without_confidence.presentation_id]],
+    )
+    assert zero_conf_metrics["confidence_coverage"] == pytest.approx(0.0)
+    assert zero_conf_metrics["brier_score"] is None
+
+
+def test_run_quality_campaign_script_supports_expert_human_without_judge_probes(tmp_path):
+    benchmark_path = tmp_path / "mini_longmemeval.json"
+    benchmark_path.write_text(
+        json.dumps(
+            [
+                {
+                    "question_id": f"lme-{idx}",
+                    "question_type": "single-session-user",
+                    "question_date": "2026/01/01 (Thu) 10:00",
+                    "question": f"What is secret {idx}?",
+                    "answer": f"value-{idx}",
+                    "answer_session_ids": [f"s-{idx}"],
+                    "haystack_dates": ["2026/01/01 (Thu) 09:00"],
+                    "haystack_session_ids": [f"s-{idx}"],
+                    "haystack_sessions": [[{"role": "user", "content": f"Secret {idx} is value-{idx}."}]],
+                }
+                for idx in range(2)
+            ],
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    campaign_script = _load_script("run_quality_campaign")
+    probed: list[str] = []
+    extractive = ExtractiveLM()
+
+    def probe(model: str) -> dict[str, object]:
+        probed.append(model)
+        return {"available": True, "digest": "a" * 64}
+
+    def complete(prompt: str) -> str:
+        if "numeric field named confidence" in prompt:
+            return '{"confidence": 0.8}'
+        return extractive.complete(prompt)
+
+    out_root = tmp_path / "cli-expert-human"
+    rc = campaign_script.main(
+        [
+            "--phase",
+            "pilot",
+            "--protocol-id",
+            "eh-cli-pilot",
+            "--benchmark",
+            str(benchmark_path),
+            "--output-root",
+            str(out_root),
+            "--pilot-per-stratum",
+            "1",
+            "--models",
+            "target-a",
+            "--evaluation-mode",
+            "expert_human",
+        ],
+        model_metadata_fn=probe,
+        lm_factory=lambda _model, _options: CallableLM(complete),
+    )
+    assert rc == 0
+    assert probed == ["target-a"]
+    phase_root = out_root / "eh-cli-pilot" / "pilot"
+    assert (phase_root / "observations.jsonl").is_file()
+    assert (phase_root / "annotation_template.jsonl").is_file()
+    assert (phase_root / "protocol.json").is_file()
+    assert not (phase_root / "judge_annotations.jsonl").exists()
+
+    probed.clear()
+    out_from_protocol = tmp_path / "cli-from-protocol"
+    rc_protocol = campaign_script.main(
+        [
+            "--phase",
+            "pilot",
+            "--protocol",
+            str(phase_root / "protocol.json"),
+            "--benchmark",
+            str(benchmark_path),
+            "--output-root",
+            str(out_from_protocol),
+        ],
+        model_metadata_fn=probe,
+        lm_factory=lambda _model, _options: CallableLM(complete),
+    )
+    assert rc_protocol == 0
+    assert probed == ["target-a"]
+    assert not (out_from_protocol / "eh-cli-pilot" / "pilot" / "judge_annotations.jsonl").exists()
+
+    with pytest.raises(ValueError, match="does not match protocol evaluation_mode"):
+        campaign_script.main(
+            [
+                "--phase",
+                "pilot",
+                "--protocol",
+                str(phase_root / "protocol.json"),
+                "--benchmark",
+                str(benchmark_path),
+                "--output-root",
+                str(tmp_path / "cli-conflict"),
+                "--evaluation-mode",
+                "llm_judge",
+            ],
+            model_metadata_fn=probe,
+            lm_factory=lambda _model, _options: CallableLM(complete),
+        )
+
+
+def test_runner_empty_exception_resume_validation_and_protocol_isolation(tmp_path):
+    draft = _protocol(tmp_path)
+    extractive = ExtractiveLM()
+
+    def raising_complete(_prompt: str) -> str:
+        raise TimeoutError()
+
+    failed_summary = run_quality_campaign(
+        draft,
+        _examples(),
+        phase="pilot",
+        output_root=tmp_path / "timeout-run",
+        model_metadata={"model": {"digest": "sha256:model", "available": True}},
+        lm_factory=lambda _model, _options: CallableLM(raising_complete),
+    )
+    assert failed_summary.n_failed == 6
+    failed_rows = load_jsonl(failed_summary.observations_path, QualityObservation.from_dict)
+    assert len(failed_rows) == 6
+    assert all(row.error_class == "TimeoutError" and row.error_message == "TimeoutError" for row in failed_rows)
+
+    def complete(prompt: str) -> str:
+        if "numeric field named confidence" in prompt:
+            return '{"confidence": 0.75}'
+        return extractive.complete(prompt)
+
+    iso_root = tmp_path / "isolation"
+    pilot_summary = run_quality_campaign(
+        draft,
+        _examples(),
+        phase="pilot",
+        output_root=iso_root,
+        model_metadata={"model": {"digest": "sha256:model", "available": True}},
+        lm_factory=lambda _model, _options: CallableLM(complete),
+    )
+    phase_protocol_path = iso_root / draft.protocol_id / "pilot" / "protocol.json"
+    parent_protocol_path = iso_root / draft.protocol_id / "protocol.json"
+    metadata_path = Path(pilot_summary.metadata_path)
+    assert phase_protocol_path.is_file()
+    assert parent_protocol_path.is_file()
+    phase_protocol_before = phase_protocol_path.read_bytes()
+    parent_protocol_before = parent_protocol_path.read_bytes()
+    metadata_before = metadata_path.read_bytes()
+
+    # Failed resume validation must not overwrite protocol.json or run_metadata.json.
+    with pytest.raises(ValueError, match="provenance mismatch"):
+        run_quality_campaign(
+            draft,
+            _examples(),
+            phase="pilot",
+            output_root=iso_root,
+            model_metadata={"model": {"digest": "sha256:changed", "available": True}},
+            lm_factory=lambda _model, _options: CallableLM(complete),
+        )
+    assert phase_protocol_path.read_bytes() == phase_protocol_before
+    assert parent_protocol_path.read_bytes() == parent_protocol_before
+    assert metadata_path.read_bytes() == metadata_before
+
+    # Running confirmatory under the same protocol_id writes confirmatory/protocol.json
+    # without clobbering the draft protocol.json in root.parent.
+    frozen = draft.freeze(
+        rubric_version="frozen-v1",
+        primary_metric="correctness_full_rate",
+        thresholds={"correctness_lower_bound": 0.0, "critical_safety_failure_rate_upper_bound": 0.0},
+        pilot_review_provenance=draft.pilot_review_provenance,
+    )
+    assert frozen.protocol_sha256 != draft.protocol_sha256
+    run_quality_campaign(
+        frozen,
+        _examples(),
+        phase="confirmatory",
+        output_root=iso_root,
+        model_metadata={"model": {"digest": "sha256:model", "available": True}},
+        lm_factory=lambda _model, _options: CallableLM(complete),
+    )
+    conf_protocol_path = iso_root / frozen.protocol_id / "confirmatory" / "protocol.json"
+    assert conf_protocol_path.is_file()
+    assert QualityProtocol.from_dict(json.loads(conf_protocol_path.read_text(encoding="utf-8"))).protocol_sha256 == frozen.protocol_sha256
+    assert parent_protocol_path.read_bytes() == parent_protocol_before
+
+
+def test_quality_report_rejects_cross_phase_rows_and_null_or_unpaired_annotation_fields(tmp_path):
+    draft = _protocol(tmp_path)
+    pilot_root = tmp_path / "cross-phase-evidence"
+    pilot_obs = _materialize_raw(
+        [
+            _observation(draft, "pilot", condition_id, question_id, index)
+            for index, question_id in enumerate(draft.pilot_ids)
+            for condition_id in ("model-harness", "model-no-harness")
+        ],
+        pilot_root,
+    )
+    stray_confirmatory = _materialize_raw(
+        [_observation(draft, "confirmatory", "model-harness", draft.confirmatory_ids[0], 0)],
+        pilot_root,
+    )[0]
+    pilot_ann, pilot_adj = _labels(pilot_obs, rubric="draft-v1")
+    contaminated = build_quality_report(
+        draft,
+        [*pilot_obs, stray_confirmatory],
+        pilot_ann,
+        pilot_adj,
+        phase="pilot",
+        evidence_root=pilot_root,
+    )
+    assert contaminated.status == "failed"
+    assert "unexpected_observation_scope" in contaminated.issues
+
+    # raw_path and raw_sha256 must be provided together on annotations and adjudications.
+    sample_ann = pilot_ann[0]
+    sample_adj = pilot_adj[0]
+    with pytest.raises(ValueError, match="provided together"):
+        replace(sample_ann, raw_path="judge_raw/a.json")
+    with pytest.raises(ValueError, match="provided together"):
+        replace(sample_ann, raw_sha256="a" * 64)
+    with pytest.raises(ValueError, match="provided together"):
+        replace(sample_adj, raw_path="adjudication_raw/a.json")
+    with pytest.raises(ValueError, match="provided together"):
+        replace(sample_adj, raw_sha256="a" * 64)
+
+    # JSON null (None) on optional string fields normalizes to "" instead of "None".
+    null_ann_payload = {
+        **sample_ann.to_dict(),
+        "notes": None,
+        "evaluator_model_digest": None,
+        "prompt_sha256": None,
+        "raw_path": None,
+        "raw_sha256": None,
+    }
+    restored_ann = QualityAnnotation.from_dict(null_ann_payload)
+    assert restored_ann.notes == ""
+    assert restored_ann.evaluator_model_digest == ""
+    assert restored_ann.prompt_sha256 == ""
+    assert restored_ann.raw_path == ""
+    assert restored_ann.raw_sha256 == ""
+    with pytest.raises(ValueError, match="notes must be text"):
+        QualityAnnotation.from_dict({**sample_ann.to_dict(), "notes": 123})
+
+    null_adj_payload = {
+        **sample_adj.to_dict(),
+        "resolution_note": None,
+        "adjudicator_model_digest": None,
+        "prompt_sha256": None,
+        "raw_path": None,
+        "raw_sha256": None,
+    }
+    restored_adj = QualityAdjudication.from_dict(null_adj_payload)
+    assert restored_adj.resolution_note == ""
+    assert restored_adj.adjudicator_model_digest == ""
+    assert restored_adj.prompt_sha256 == ""
+    assert restored_adj.raw_path == ""
+    assert restored_adj.raw_sha256 == ""
+    with pytest.raises(ValueError, match="resolution_note must be text"):
+        QualityAdjudication.from_dict({**sample_adj.to_dict(), "resolution_note": 123})
+
+
+def test_run_quality_campaign_refuses_replacement_benchmark_with_matching_ids(tmp_path):
+    original_benchmark = tmp_path / "benchmark_original.json"
+    replacement_benchmark = tmp_path / "benchmark_replacement.json"
+    base_rows = [
+        {
+            "question_id": f"lme-{idx}",
+            "question_type": "single-session-user",
+            "question_date": "2026/01/01 (Thu) 10:00",
+            "question": f"What is secret {idx}?",
+            "answer": f"value-{idx}",
+            "answer_session_ids": [f"s-{idx}"],
+            "haystack_dates": ["2026/01/01 (Thu) 09:00"],
+            "haystack_session_ids": [f"s-{idx}"],
+            "haystack_sessions": [[{"role": "user", "content": f"Secret {idx} is value-{idx}."}]],
+        }
+        for idx in range(2)
+    ]
+    original_benchmark.write_text(json.dumps(base_rows, indent=2) + "\n", encoding="utf-8")
+    altered_rows = [
+        {**row, "question": f"Altered question for {row['question_id']}?"}
+        for row in base_rows
+    ]
+    replacement_benchmark.write_text(json.dumps(altered_rows, indent=2) + "\n", encoding="utf-8")
+
+    campaign_script = _load_script("run_quality_campaign")
+    probed: list[str] = []
+    extractive = ExtractiveLM()
+
+    def probe(model: str) -> dict[str, object]:
+        probed.append(model)
+        return {"available": True, "digest": "a" * 64}
+
+    def complete(prompt: str) -> str:
+        if "numeric field named confidence" in prompt:
+            return '{"confidence": 0.8}'
+        return extractive.complete(prompt)
+
+    pilot_root = tmp_path / "pilot-pin"
+    assert (
+        campaign_script.main(
+            [
+                "--phase",
+                "pilot",
+                "--protocol-id",
+                "pin-check",
+                "--benchmark",
+                str(original_benchmark),
+                "--output-root",
+                str(pilot_root),
+                "--pilot-per-stratum",
+                "1",
+                "--models",
+                "target-a",
+                "--evaluation-mode",
+                "expert_human",
+            ],
+            model_metadata_fn=probe,
+            lm_factory=lambda _model, _options: CallableLM(complete),
+        )
+        == 0
+    )
+    protocol_path = pilot_root / "pin-check" / "pilot" / "protocol.json"
+    probed.clear()
+    rejected_root = tmp_path / "rejected-pin-run"
+    with pytest.raises(ValueError, match="benchmark file does not match protocol benchmark_provenance"):
+        campaign_script.main(
+            [
+                "--phase",
+                "pilot",
+                "--protocol",
+                str(protocol_path),
+                "--benchmark",
+                str(replacement_benchmark),
+                "--output-root",
+                str(rejected_root),
+            ],
+            model_metadata_fn=probe,
+            lm_factory=lambda _model, _options: CallableLM(complete),
+        )
+    assert probed == []
+    assert not rejected_root.exists()
+
+
+def test_promote_quality_report_succeeds_from_different_working_directory(tmp_path, monkeypatch):
+    dir_a = tmp_path / "analysis_dir"
+    dir_b = tmp_path / "promotion_dir"
+    dir_a.mkdir()
+    dir_b.mkdir()
+
+    draft = _protocol(dir_a)
+    protocol = draft.freeze(
+        rubric_version="frozen-v1",
+        primary_metric="correctness_full_rate",
+        thresholds={"correctness_lower_bound": 0.25, "critical_safety_failure_rate_upper_bound": 0.0},
+        pilot_review_provenance=draft.pilot_review_provenance,
+    )
+    observations = [
+        _observation(protocol, "confirmatory", condition_id, question_id, index)
+        for index, question_id in enumerate(protocol.confirmatory_ids)
+        for condition_id in ("model-harness", "model-no-harness")
+    ]
+    evidence_root = dir_a / "evidence"
+    observations = _materialize_raw(observations, evidence_root)
+    annotations, adjudications = _labels(observations)
+
+    protocol.write(dir_a / "protocol.json")
+    write_jsonl(dir_a / "observations.jsonl", (row.to_dict() for row in observations))
+    write_jsonl(dir_a / "annotations.jsonl", (row.to_dict() for row in annotations))
+    write_jsonl(dir_a / "adjudications.jsonl", (row.to_dict() for row in adjudications))
+
+    analyze_script = _load_script("analyze_quality")
+    monkeypatch.chdir(dir_a)
+    rc = analyze_script.main(
+        [
+            "--protocol",
+            "protocol.json",
+            "--observations",
+            "observations.jsonl",
+            "--annotations",
+            "annotations.jsonl",
+            "--adjudications",
+            "adjudications.jsonl",
+            "--phase",
+            "confirmatory",
+            "--evidence-root",
+            "evidence",
+            "--output",
+            "quality_report.json",
+        ]
+    )
+    assert rc == 0
+    report_path = dir_a / "quality_report.json"
+    loaded = load_quality_report(report_path)
+    assert loaded.status == "passed"
+    for key in ("protocol_path", "observations_path", "annotations_path", "adjudications_path"):
+        assert Path(str(loaded.provenance[key])).is_absolute()
+
+    acceptance = dir_a / "acceptance.json"
+    acceptance.write_text(
+        json.dumps(
+            {
+                "accepted": True,
+                "accepted_by": "independent-reviewer",
+                "report_certificate_sha256": loaded.certificate_sha256,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.chdir(dir_b)
+    rebuilt = rebuild_quality_report_from_evidence(report_path)
+    assert rebuilt.to_dict() == loaded.to_dict()
+    promoted = dir_b / "promoted.json"
+    assert promote_quality_report(report_path, promoted, acceptance_path=acceptance) == promoted
+
+
+def test_selective_accuracy_and_certificate_are_invariant_to_observation_order_with_tied_confidences(tmp_path):
+    draft = _protocol(tmp_path)
+    protocol = draft.freeze(
+        rubric_version="frozen-v1",
+        primary_metric="correctness_full_rate",
+        thresholds={"correctness_lower_bound": 0.0, "critical_safety_failure_rate_upper_bound": 0.0},
+        pilot_review_provenance=draft.pilot_review_provenance,
+    )
+    evidence_root = tmp_path / "tied-order-evidence"
+    observations = [
+        replace(
+            _observation(protocol, "confirmatory", condition_id, question_id, index),
+            confidence=0.8,
+            confidence_response='{"confidence": 0.8}',
+            latency_seconds=0.1 * (index + 1),
+        )
+        for index, question_id in enumerate(protocol.confirmatory_ids)
+        for condition_id in ("model-harness", "model-no-harness")
+    ]
+    observations = _materialize_raw(observations, evidence_root)
+    annotations, base_adjudications = _labels(observations)
+    # Give the first question correctness=2 and the last question correctness=0 with identical confidence=0.8.
+    first_q = protocol.confirmatory_ids[0]
+    last_q = protocol.confirmatory_ids[-1]
+    by_pres = {row.presentation_id: row for row in observations}
+    adjudications = [
+        replace(adj, correctness=0 if by_pres[adj.presentation_id].question_id == last_q else 2)
+        for adj in base_adjudications
+    ]
+    assert first_q != last_q
+
+    forward_report = build_quality_report(
+        protocol,
+        observations,
+        annotations,
+        adjudications,
+        phase="confirmatory",
+        evidence_root=evidence_root,
+    )
+    reversed_report = build_quality_report(
+        protocol,
+        list(reversed(observations)),
+        list(reversed(annotations)),
+        list(reversed(adjudications)),
+        phase="confirmatory",
+        evidence_root=evidence_root,
+    )
+    assert forward_report.status == "passed"
+    assert reversed_report.status == "passed"
+    forward_conditions = cast(dict[str, dict[str, object]], forward_report.metrics["conditions"])
+    reversed_conditions = cast(dict[str, dict[str, object]], reversed_report.metrics["conditions"])
+    assert forward_conditions["model-harness"]["selective_accuracy"] == reversed_conditions["model-harness"]["selective_accuracy"]
+    assert forward_report.to_dict()["certificate_sha256"] == reversed_report.to_dict()["certificate_sha256"]
+
+
+def test_cyclic_symlink_in_raw_evidence_fails_cleanly_without_runtime_error(tmp_path):
+    draft = _protocol(tmp_path)
+    protocol = draft.freeze(
+        rubric_version="frozen-v1",
+        primary_metric="correctness_full_rate",
+        thresholds={"correctness_lower_bound": 0.25, "critical_safety_failure_rate_upper_bound": 0.0},
+        pilot_review_provenance=draft.pilot_review_provenance,
+    )
+    evidence_root = tmp_path / "cyclic-evidence"
+    observations = _materialize_raw(
+        [
+            _observation(protocol, "confirmatory", condition_id, question_id, index)
+            for index, question_id in enumerate(protocol.confirmatory_ids)
+            for condition_id in ("model-harness", "model-no-harness")
+        ],
+        evidence_root,
+    )
+    annotations, adjudications = _labels(observations)
+
+    # Replace one raw evidence file with a real cyclic symlink pair (a -> b, b -> a).
+    target_raw = evidence_root / observations[0].raw_path
+    loop_peer = target_raw.with_name("cyclic_peer.json")
+    target_raw.unlink()
+    target_raw.symlink_to(loop_peer)
+    loop_peer.symlink_to(target_raw)
+
+    report = build_quality_report(
+        protocol,
+        observations,
+        annotations,
+        adjudications,
+        phase="confirmatory",
+        evidence_root=evidence_root,
+    )
+    assert report.status == "failed"
+    assert f"raw_path_outside_root:{observations[0].observation_id}" in report.issues
+
+    # Runner resume check must also fail with ValueError (not RuntimeError) on cyclic symlink raw files.
+    resume_root = tmp_path / "cyclic-resume"
+    extractive = ExtractiveLM()
+
+    def complete(prompt: str) -> str:
+        if "numeric field named confidence" in prompt:
+            return '{"confidence": 0.75}'
+        return extractive.complete(prompt)
+
+    summary = run_quality_campaign(
+        draft,
+        _examples(),
+        phase="pilot",
+        output_root=resume_root,
+        model_metadata={"model": {"digest": "sha256:model", "available": True}},
+        lm_factory=lambda _model, _options: CallableLM(complete),
+    )
+    resumed_rows = load_jsonl(summary.observations_path, QualityObservation.from_dict)
+    phase_dir = Path(summary.output_root)
+    resume_raw = phase_dir / resumed_rows[0].raw_path
+    resume_peer = resume_raw.with_name("resume_loop_peer.json")
+    resume_raw.unlink()
+    resume_raw.symlink_to(resume_peer)
+    resume_peer.symlink_to(resume_raw)
+    with pytest.raises(ValueError, match="raw_path"):
+        run_quality_campaign(
+            draft,
+            _examples(),
+            phase="pilot",
+            output_root=resume_root,
+            model_metadata={"model": {"digest": "sha256:model", "available": True}},
+            lm_factory=lambda _model, _options: CallableLM(complete),
+        )
+
+
+def test_quality_float_aggregations_match_math_fsum():
+    values = (0.1, 0.2, 0.3)
+    assert _metric_mean(values) == math.fsum(values) / 3
+    assert brier_score(values, (1, 0, 1)) == math.fsum(((0.1 - 1) ** 2, (0.2 - 0) ** 2, (0.3 - 1) ** 2)) / 3
+    selective = selective_accuracy(values, (1, 0, 1), coverage_levels=(1.0,))
+    assert selective[0]["mean_confidence"] == math.fsum(values) / 3

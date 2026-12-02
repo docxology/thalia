@@ -54,6 +54,10 @@ def main(argv: list[str] | None = None) -> int:
     pilot_protocol_sha256 = pilot_report.evidence_manifest.get("protocol_sha256")
     if not isinstance(pilot_protocol_sha256, str) or len(pilot_protocol_sha256) != 64:
         raise ValueError("pilot report must carry its source protocol digest")
+    if pilot_protocol_sha256 != protocol.protocol_sha256:
+        raise ValueError("pilot report protocol digest does not match source draft protocol")
+    if pilot_report.evidence_manifest.get("evaluation_mode") != protocol.evaluation_mode:
+        raise ValueError("pilot report evaluation mode does not match source draft protocol")
     rubric = None
     if args.rubric_json is not None:
         rubric_payload = json.loads(args.rubric_json.read_text(encoding="utf-8"))

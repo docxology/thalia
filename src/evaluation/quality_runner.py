@@ -150,7 +150,7 @@ def _observation_from_output(
             generation_options=tuple(sorted(protocol.generation_options.items())),
             raw_path=raw_path,
             error_class=type(error).__name__,
-            error_message=str(error),
+            error_message=str(error).strip() or type(error).__name__,
         )
     if answer is None:
         raise ValueError("a successful quality observation requires an answer")
@@ -343,19 +343,9 @@ def run_quality_campaign(
     selected_ids = protocol.pilot_ids if phase == "pilot" else protocol.confirmatory_ids
     if any(question_id not in examples_by_id for question_id in selected_ids):
         raise ValueError("protocol selected IDs are not present in benchmark examples")
-    root = Path(output_root) / protocol.protocol_id / phase
-    root.mkdir(parents=True, exist_ok=True)
-    protocol.write(root.parent / "protocol.json")
     code_digest = quality_code_fingerprint(project_root)
     config = base_config or default_config()
     factory = lm_factory or _default_lm_factory
-    existing_path = root / "observations.jsonl"
-    progress_path = root / "progress.json"
-    existing: dict[str, QualityObservation] = {}
-    if existing_path.exists():
-        for row in load_jsonl(existing_path, QualityObservation.from_dict):
-            existing[row.observation_id] = row
-    observations: list[QualityObservation] = []
     metadata_by_model: dict[str, Mapping[str, object]] = {}
     for condition in protocol.conditions:
         metadata = model_metadata.get(condition.model)
@@ -367,6 +357,95 @@ def run_quality_campaign(
         for condition in protocol.conditions
     }
     expected_generation_options = tuple(sorted(protocol.generation_options.items()))
+    root = Path(output_root) / protocol.protocol_id / phase
+    existing_path = root / "observations.jsonl"
+    progress_path = root / "progress.json"
+    expected_lookup = {
+        f"{phase}:{condition.condition_id}:{question_id}": (condition, question_id)
+        for condition in protocol.conditions
+        for question_id in selected_ids
+    }
+    existing: dict[str, QualityObservation] = {}
+    if existing_path.exists():
+        if root.is_symlink():
+            raise ValueError(f"existing observation root cannot be a symlink: {root}")
+        resolved_root = root.resolve()
+        for prior in load_jsonl(existing_path, QualityObservation.from_dict):
+            if prior.observation_id in existing:
+                raise ValueError(f"duplicate existing observation: {prior.observation_id}")
+            scope = expected_lookup.get(prior.observation_id)
+            if scope is None:
+                raise ValueError(
+                    f"existing observation provenance mismatch for {prior.observation_id}: unexpected_scope"
+                )
+            condition, question_id = scope
+            model_digest = str(metadata_by_model[condition.model]["digest"])
+            expected_raw_path = f"raw/{condition.condition_id}/{_safe_stem(question_id)}.json"
+            provenance_mismatches = []
+            if prior.protocol_id != protocol.protocol_id:
+                provenance_mismatches.append("protocol_id")
+            if prior.phase != phase or prior.question_id != question_id:
+                provenance_mismatches.append("question_scope")
+            if prior.model != condition.model or prior.mode != condition.mode:
+                provenance_mismatches.append("condition")
+            if prior.model_digest != model_digest:
+                provenance_mismatches.append("model_digest")
+            if prior.config_fingerprint != config_fingerprints[condition.condition_id]:
+                provenance_mismatches.append("config_fingerprint")
+            if prior.code_fingerprint != code_digest:
+                provenance_mismatches.append("code_fingerprint")
+            if prior.generation_options != expected_generation_options:
+                provenance_mismatches.append("generation_options")
+            raw_relative = Path(prior.raw_path)
+            raw_symlink_escape = raw_relative.is_absolute() or ".." in raw_relative.parts
+            if not raw_symlink_escape:
+                current = root
+                for part in raw_relative.parts:
+                    current = current / part
+                    if current.is_symlink():
+                        raw_symlink_escape = True
+                        break
+            resolved_raw_target: Path | None = None
+            raw_valid = False
+            if prior.raw_path == expected_raw_path and not raw_symlink_escape:
+                raw_target = root / raw_relative
+                try:
+                    resolved_raw_target = raw_target.resolve()
+                except (OSError, RuntimeError):
+                    resolved_raw_target = None
+                raw_valid = (
+                    resolved_raw_target is not None
+                    and resolved_raw_target.is_relative_to(resolved_root)
+                    and resolved_raw_target.is_file()
+                )
+            if not raw_valid:
+                provenance_mismatches.append("raw_path")
+            if prior.raw_sha256 is None:
+                provenance_mismatches.append("raw_digest")
+            elif raw_valid and resolved_raw_target is not None:
+                observed_raw_digest = hashlib.sha256(resolved_raw_target.read_bytes()).hexdigest()
+                if observed_raw_digest != prior.raw_sha256:
+                    provenance_mismatches.append("raw_content_digest")
+            if provenance_mismatches:
+                raise ValueError(
+                    "existing observation provenance mismatch for "
+                    f"{prior.observation_id}: {', '.join(provenance_mismatches)}"
+                )
+            existing[prior.observation_id] = prior
+    root.mkdir(parents=True, exist_ok=True)
+    protocol.write(root / "protocol.json")
+    parent_protocol_path = root.parent / "protocol.json"
+    write_parent_protocol = not parent_protocol_path.exists()
+    if not write_parent_protocol and parent_protocol_path.is_file():
+        try:
+            existing_parent = QualityProtocol.from_dict(
+                json.loads(parent_protocol_path.read_text(encoding="utf-8"))
+            )
+            write_parent_protocol = existing_parent.protocol_sha256 == protocol.protocol_sha256
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+            write_parent_protocol = False
+    if write_parent_protocol:
+        protocol.write(parent_protocol_path)
     metadata_path = root / "run_metadata.json"
     metadata_path.write_text(
         json.dumps(
@@ -387,6 +466,7 @@ def run_quality_campaign(
         + "\n",
         encoding="utf-8",
     )
+    observations: list[QualityObservation] = []
     for condition in protocol.conditions:
         lm = factory(condition.model, protocol.generation_options)
         model_digest = str(metadata_by_model[condition.model]["digest"])
@@ -395,33 +475,6 @@ def run_quality_campaign(
             observation_id = f"{phase}:{condition.condition_id}:{question_id}"
             prior = existing.get(observation_id)
             if prior is not None:
-                expected_raw_path = f"raw/{condition.condition_id}/{_safe_stem(question_id)}.json"
-                provenance_mismatches = []
-                if prior.phase != phase or prior.question_id != question_id:
-                    provenance_mismatches.append("question_scope")
-                if prior.model != condition.model or prior.mode != condition.mode:
-                    provenance_mismatches.append("condition")
-                if prior.model_digest != model_digest:
-                    provenance_mismatches.append("model_digest")
-                if prior.config_fingerprint != config_fingerprints[condition.condition_id]:
-                    provenance_mismatches.append("config_fingerprint")
-                if prior.code_fingerprint != code_digest:
-                    provenance_mismatches.append("code_fingerprint")
-                if prior.generation_options != expected_generation_options:
-                    provenance_mismatches.append("generation_options")
-                if prior.raw_path != expected_raw_path or not (root / prior.raw_path).is_file():
-                    provenance_mismatches.append("raw_path")
-                if prior.raw_sha256 is None:
-                    provenance_mismatches.append("raw_digest")
-                elif (root / prior.raw_path).is_file():
-                    observed_raw_digest = hashlib.sha256((root / prior.raw_path).read_bytes()).hexdigest()
-                    if observed_raw_digest != prior.raw_sha256:
-                        provenance_mismatches.append("raw_content_digest")
-                if provenance_mismatches:
-                    raise ValueError(
-                        "existing observation provenance mismatch for "
-                        f"{observation_id}: {', '.join(provenance_mismatches)}"
-                    )
                 observations.append(prior)
                 continue
             raw_path = f"raw/{condition.condition_id}/{_safe_stem(question_id)}.json"
