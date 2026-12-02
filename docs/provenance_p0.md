@@ -52,9 +52,10 @@ The contract enforces the four conditions: naive full context receives all
 frozen source records and no citation channel; citation-disabled THALIA is an
 otherwise identical output projection with no citations; and the oracle receives
 only the correct source record. Cited excerpts must be exact spans of delivered
-frozen records and must name the claims they support. Source recall, precision,
-and false-source citations are mechanically cross-checked against those records
-as well as shown to the human scorer.
+frozen records and must name the claims they support. Source recall (requiring
+every declared true source for the probe to be cited), precision, and
+false-source citations are mechanically cross-checked against those records as
+well as shown to the human scorer.
 
 The packet-builder produces two files:
 
@@ -79,9 +80,11 @@ by the P0 schema.
 
 Claim-level adjudications derive the primary outcome: every evaluated claim must
 have a recoverable correct source, an entailing/provenance-complete citation, and
-no cited contradiction. Answer correctness, source recall/precision, false-source
-citation, poisoned answer, citation faithfulness, and provenance completeness
-remain separate endpoints. The conditioned auditability-on-correctness rate is
+no cited contradiction; an uncited claim cannot be marked as citation-entailed,
+cited-contradicted, or provenance-complete. Answer correctness, source
+recall/precision, false-source citation, poisoned answer, citation faithfulness,
+and provenance completeness remain separate endpoints. The conditioned
+auditability-on-correctness rate is
 descriptive and retains its condition-specific denominator.
 
 The report includes all probes (including clean controls) and a descriptive
@@ -108,7 +111,6 @@ uv run --project . --extra dev python scripts/freeze_provenance_p0.py \
 uv run --project . --extra dev python scripts/build_provenance_p0_packets.py \
   --protocol /secure/p0/protocol.json \
   --rows /secure/p0/rows.jsonl \
-  --run-receipts /secure/p0/run-receipts.jsonl \
   --packets /secure/p0/blinded-packets.jsonl \
   --blind-key /secure/p0/internal-blind-key.jsonl \
   --blinding-manifest /secure/p0/blinding-manifest.json \
@@ -119,6 +121,7 @@ uv run --project . --extra dev python scripts/build_provenance_p0_packets.py \
 uv run --project . --extra dev python scripts/analyze_provenance_p0.py \
   --protocol /secure/p0/protocol.json \
   --rows /secure/p0/rows.jsonl \
+  --run-receipts /secure/p0/run-receipts.jsonl \
   --packets /secure/p0/blinded-packets.jsonl \
   --blind-key /secure/p0/internal-blind-key.jsonl \
   --blinding-manifest /secure/p0/blinding-manifest.json \

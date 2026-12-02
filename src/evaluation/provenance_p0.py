@@ -1883,7 +1883,10 @@ def _source_ledger_manifest(
                 semantic = _digest(loaded_manifest.to_dict()["manifest_sha256"], "blinding manifest_sha256")
             else:
                 loaded = [factories[name](entry) for entry in load_p0_jsonl(path)]
-                if _typed_rows_fingerprint(loaded) != _typed_rows_fingerprint(expected_rows[name]):
+                preserve_order = name == "packets"
+                if _typed_rows_fingerprint(loaded, preserve_order=preserve_order) != _typed_rows_fingerprint(
+                    expected_rows[name], preserve_order=preserve_order
+                ):
                     issues.append(f"source_ledger_binding_mismatch:{name}")
                 semantic = _typed_rows_fingerprint(loaded)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
@@ -2061,9 +2064,33 @@ def _adjudication_contract_issues(
         actual_claims = {claim.claim_id for claim in probe.claims}
         if observed_blind != expected_blind or expected_actual != actual_claims:
             issues.append(f"claim_adjudication_mismatch:{presentation_id}")
+        actual_by_blind = dict(key.claim_id_map)
+        for claim_adjudication in adjudication.claims:
+            actual_claim_id = actual_by_blind.get(claim_adjudication.blind_claim_id)
+            if actual_claim_id is None:
+                continue
+            claim_citations = tuple(
+                citation for citation in row.citations if actual_claim_id in citation.claim_ids
+            )
+            if not claim_citations:
+                if claim_adjudication.citation_entails_claim:
+                    issues.append(
+                        f"uncited_claim_citation_entailment:{presentation_id}:{claim_adjudication.blind_claim_id}"
+                    )
+                if claim_adjudication.cited_source_contradicts_claim:
+                    issues.append(
+                        f"uncited_claim_cited_contradiction:{presentation_id}:{claim_adjudication.blind_claim_id}"
+                    )
+                if claim_adjudication.provenance_complete:
+                    issues.append(
+                        f"uncited_claim_provenance_complete:{presentation_id}:{claim_adjudication.blind_claim_id}"
+                    )
         cited_source_ids = {citation.source_id for citation in row.citations}
         admissible_source_ids = {source_id for claim in probe.claims for source_id in claim.admissible_source_ids}
-        expected_recall = bool(cited_source_ids & set(_probe_true_source_ids(probe)))
+        required_true_sources = set(_probe_true_source_ids(probe))
+        # Binary probe-level source recall requires every declared true source
+        # for the probe (including all facts in multi_fact probes) to be cited.
+        expected_recall = bool(required_true_sources) and required_true_sources <= cited_source_ids
         expected_precision = None if not cited_source_ids else cited_source_ids <= admissible_source_ids
         expected_false_source_citation = bool(cited_source_ids & set(probe.injected_source_ids))
         if adjudication.source_recall != expected_recall:

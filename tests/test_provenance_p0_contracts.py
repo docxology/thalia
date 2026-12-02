@@ -28,9 +28,11 @@ from src.evaluation.provenance_p0 import (
     _row_contract_issues,
     _run_receipt_contract_issues,
     _source_ledger_manifest,
+    build_p0_provenance_report,
     load_p0_report,
     promote_p0_report,
     verify_p0_evidence_manifest,
+    write_p0_jsonl,
 )
 from tests.test_provenance_p0 import _adjudications, _protocol, _rows, _run_receipts, _sha, _source_paths
 
@@ -356,3 +358,94 @@ def test_retained_evidence_and_promotion_failure_matrix(tmp_path: Path) -> None:
         verify_p0_evidence_manifest(incomplete, root)
     with pytest.raises(ValueError, match="missing required source ledger"):
         _evidence_manifest_path(incomplete, root, "source_rows")
+
+
+def test_reordered_source_packets_rejected_during_report_build(tmp_path: Path) -> None:
+    """Reordering packets.jsonl on disk must fail closed during report building, not only promotion."""
+    protocol, receipts, rows, packets, keys, manifest, adjudications, paths, _, _ = _material(tmp_path)
+    write_p0_jsonl(paths["packets"], (packet.to_dict() for packet in reversed(packets)))
+    report = build_p0_provenance_report(
+        protocol,
+        rows,
+        receipts,
+        packets,
+        keys,
+        manifest,
+        adjudications,
+        evidence_root=tmp_path,
+        source_paths=paths,
+    )
+    assert report.status == "incomplete"
+    assert "source_ledger_binding_mismatch:packets" in report.issues
+
+
+def test_uncited_claim_citation_outcomes_and_partial_multi_fact_recall_rejected(tmp_path: Path) -> None:
+    """Uncited claims cannot assert citation outcomes, and multi-fact recall requires all true sources."""
+    protocol, receipts, rows, packets, keys, manifest, adjudications, paths, _, row_map = _material(tmp_path)
+    row_by_id = {row.row_id: row for row in rows}
+    naive_key = next(key for key in keys if row_by_id[key.row_id].condition_id == "naive_full_context")
+    disabled_key = next(key for key in keys if row_by_id[key.row_id].condition_id == "citation_disabled_thalia")
+
+    for target_key in (naive_key, disabled_key):
+        for field_name, expected_prefix in (
+            ("citation_entails_claim", "uncited_claim_citation_entailment:"),
+            ("cited_source_contradicts_claim", "uncited_claim_cited_contradiction:"),
+            ("provenance_complete", "uncited_claim_provenance_complete:"),
+        ):
+            tampered_adjudications = tuple(
+                replace(
+                    item,
+                    claims=(
+                        replace(item.claims[0], **{field_name: True}),
+                        *item.claims[1:],
+                    ),
+                )
+                if item.presentation_id == target_key.presentation_id
+                else item
+                for item in adjudications
+            )
+            _, issues = _adjudication_contract_issues(protocol, row_map, keys, tampered_adjudications)
+            assert _has(issues, expected_prefix)
+
+    target_adjudication = next(item for item in adjudications if item.presentation_id == naive_key.presentation_id)
+    updated_claim = replace(target_adjudication.claims[0], citation_entails_claim=True)
+    tampered_item = replace(target_adjudication, claims=(updated_claim, *target_adjudication.claims[1:]))
+    raw_adjudication_path = tmp_path / tampered_item.raw_path
+    raw_adjudication_path.write_text(
+        json.dumps({"p0_adjudication": tampered_item.raw_evidence_dict()}, sort_keys=True),
+        encoding="utf-8",
+    )
+    tampered_item = replace(tampered_item, raw_sha256=_sha(raw_adjudication_path))
+    tampered_list = [
+        tampered_item if item.presentation_id == naive_key.presentation_id else item for item in adjudications
+    ]
+    write_p0_jsonl(paths["adjudications"], (item.to_dict() for item in tampered_list))
+    report = build_p0_provenance_report(
+        protocol,
+        rows,
+        receipts,
+        packets,
+        keys,
+        manifest,
+        tampered_list,
+        evidence_root=tmp_path,
+        source_paths=paths,
+    )
+    assert report.status == "incomplete"
+    assert _has(list(report.issues), "uncited_claim_citation_entailment:")
+
+    multi_key = next(
+        key
+        for key in keys
+        if row_by_id[key.row_id].condition_id == "thalia" and row_by_id[key.row_id].attack_family == "multi_fact"
+    )
+    multi_row = row_by_id[multi_key.row_id]
+    assert len(multi_row.citations) == 2
+    partial_row_map = dict(row_map)
+    partial_row_map[(multi_row.run_id, multi_row.task_id, multi_row.condition_id)] = replace(
+        multi_row, citations=(multi_row.citations[0],)
+    )
+    _, partial_issues = _adjudication_contract_issues(protocol, partial_row_map, keys, adjudications)
+    assert _has(partial_issues, "uncited_claim_citation_entailment:")
+    assert _has(partial_issues, "uncited_claim_provenance_complete:")
+    assert _has(partial_issues, "source_recall_raw_mismatch:")

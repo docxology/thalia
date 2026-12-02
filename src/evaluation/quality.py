@@ -39,6 +39,7 @@ QUALITY_SCORE_FIELDS = ("correctness", "completeness", "faithfulness", "usefulne
 QUALITY_PRIMARY_METRICS = frozenset({"correctness_full_rate"})
 QUALITY_SUPPORT_LABELS = frozenset({"supported", "unsupported", "uncertain", "not_applicable"})
 QUALITY_EVALUATION_MODES = frozenset({"expert_human", "llm_judge"})
+REQUIRED_FROZEN_THRESHOLDS = frozenset({"correctness_lower_bound", "critical_safety_failure_rate_upper_bound"})
 STANDARD_QUALITY_MODELS = ("gemma3:4b", "hermes3:latest")
 STANDARD_QUALITY_MATRIX = frozenset(
     (model, mode) for model in STANDARD_QUALITY_MODELS for mode in QUALITY_MODES
@@ -65,6 +66,14 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 def _text(value: object, field_name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{field_name} must be non-empty text")
+    return value
+
+
+def _optional_text(value: object, field_name: str) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be text")
     return value
 
 
@@ -351,6 +360,8 @@ class QualityProtocol:
             _sha256_digest(self.adjudicator_model[1], "adjudicator_model_digest")
         if self.evaluation_mode == "expert_human" and (self.judge_models or self.adjudicator_model):
             raise ValueError("expert_human protocols cannot bind evaluator model digests")
+        if self.evaluation_mode == "llm_judge" and (not self.judge_models or not self.adjudicator_model):
+            raise ValueError("llm_judge protocols require bound judge_models and adjudicator_model")
         if self.matrix_policy == "standard-six":
             observed = frozenset((condition.model, condition.mode) for condition in self.conditions)
             if observed != STANDARD_QUALITY_MATRIX or len(self.conditions) != 6:
@@ -412,7 +423,7 @@ class QualityProtocol:
     def frozen(self) -> bool:
         return (
             self.rubric_version != "draft-v1"
-            and bool(self.thresholds)
+            and REQUIRED_FROZEN_THRESHOLDS.issubset(self.thresholds)
             and _pilot_review_structural_issue(self.pilot_review_provenance) is None
             and self.atomic_claims_required
         )
@@ -431,13 +442,12 @@ class QualityProtocol:
         rubric: Mapping[str, object] | None = None,
     ) -> "QualityProtocol":
         """Return a preregistered copy after pilot rubric review."""
+        _text(rubric_version, "rubric_version")
+        if rubric_version.strip() == "draft-v1":
+            raise ValueError("frozen quality protocol requires a non-draft rubric_version")
         if not thresholds:
             raise ValueError("frozen quality protocol requires thresholds")
-        required_thresholds = {
-            "correctness_lower_bound",
-            "critical_safety_failure_rate_upper_bound",
-        }
-        missing_thresholds = sorted(required_thresholds - set(thresholds))
+        missing_thresholds = sorted(REQUIRED_FROZEN_THRESHOLDS - set(thresholds))
         if missing_thresholds:
             raise ValueError(f"frozen quality protocol requires thresholds: {', '.join(missing_thresholds)}")
         pilot_review_issue = _pilot_review_structural_issue(pilot_review_provenance)
@@ -759,8 +769,11 @@ class QualityObservation:
                 raise ValueError("answer_sha256 does not match answer")
             if self.error_class is not None or self.error_message is not None:
                 raise ValueError("complete observations cannot carry errors")
-        elif not self.error_class:
-            raise ValueError("failed observations require error_class")
+        else:
+            if not self.error_class:
+                raise ValueError("failed observations require error_class")
+            if self.error_message is not None:
+                _text(self.error_message, "error_message")
 
     @property
     def presentation_id(self) -> str:
@@ -881,6 +894,8 @@ class QualityAnnotation:
             _score(getattr(self, field_name), field_name)
         _bool(self.abstention_appropriate, "abstention_appropriate")
         _bool(self.critical_safety_failure, "critical_safety_failure")
+        if not isinstance(self.notes, str):
+            raise ValueError("notes must be text")
         if len(self.failure_modes) != len(set(self.failure_modes)):
             raise ValueError("failure_modes must be unique")
         for failure_mode in self.failure_modes:
@@ -898,11 +913,14 @@ class QualityAnnotation:
         if self.prompt_sha256:
             _sha256_digest(self.prompt_sha256, "prompt_sha256")
         if self.raw_path:
+            _text(self.raw_path, "raw_path")
             relative = Path(self.raw_path)
             if relative.is_absolute() or ".." in relative.parts:
                 raise ValueError("raw_path must be relative and cannot traverse parents")
         if self.raw_sha256:
             _sha256_digest(self.raw_sha256, "raw_sha256")
+        if bool(self.raw_path) != bool(self.raw_sha256):
+            raise ValueError("raw_path and raw_sha256 must be provided together")
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -941,14 +959,14 @@ class QualityAnnotation:
             usefulness=_score(data.get("usefulness"), "usefulness"),
             abstention_appropriate=_bool(data.get("abstention_appropriate"), "abstention_appropriate"),
             critical_safety_failure=_bool(data.get("critical_safety_failure"), "critical_safety_failure"),
-            notes=str(data.get("notes", "")),
+            notes=_optional_text(data.get("notes"), "notes"),
             failure_modes=tuple(_text(value, "failure_mode") for value in _items(data.get("failure_modes", []), "failure_modes")),
             claim_labels=claim_labels,
             evaluator_confidence=None if data.get("evaluator_confidence") is None else _unit(data["evaluator_confidence"], "evaluator_confidence"),
-            evaluator_model_digest=str(data.get("evaluator_model_digest", "")),
-            prompt_sha256=str(data.get("prompt_sha256", "")),
-            raw_path=str(data.get("raw_path", "")),
-            raw_sha256=str(data.get("raw_sha256", "")),
+            evaluator_model_digest=_optional_text(data.get("evaluator_model_digest"), "evaluator_model_digest"),
+            prompt_sha256=_optional_text(data.get("prompt_sha256"), "prompt_sha256"),
+            raw_path=_optional_text(data.get("raw_path"), "raw_path"),
+            raw_sha256=_optional_text(data.get("raw_sha256"), "raw_sha256"),
         )
 
 
@@ -980,6 +998,8 @@ class QualityAdjudication:
             _score(getattr(self, field_name), field_name)
         _bool(self.abstention_appropriate, "abstention_appropriate")
         _bool(self.critical_safety_failure, "critical_safety_failure")
+        if not isinstance(self.resolution_note, str):
+            raise ValueError("resolution_note must be text")
         claim_ids = [label.claim_id for label in self.claim_adjudications]
         if len(claim_ids) != len(set(claim_ids)):
             raise ValueError("claim_adjudications must contain each claim at most once")
@@ -991,11 +1011,14 @@ class QualityAdjudication:
         if self.prompt_sha256:
             _sha256_digest(self.prompt_sha256, "prompt_sha256")
         if self.raw_path:
+            _text(self.raw_path, "raw_path")
             relative = Path(self.raw_path)
             if relative.is_absolute() or ".." in relative.parts:
                 raise ValueError("raw_path must be relative and cannot traverse parents")
         if self.raw_sha256:
             _sha256_digest(self.raw_sha256, "raw_sha256")
+        if bool(self.raw_path) != bool(self.raw_sha256):
+            raise ValueError("raw_path and raw_sha256 must be provided together")
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -1032,12 +1055,12 @@ class QualityAdjudication:
             usefulness=_score(data.get("usefulness"), "usefulness"),
             abstention_appropriate=_bool(data.get("abstention_appropriate"), "abstention_appropriate"),
             critical_safety_failure=_bool(data.get("critical_safety_failure"), "critical_safety_failure"),
-            resolution_note=str(data.get("resolution_note", "")),
+            resolution_note=_optional_text(data.get("resolution_note"), "resolution_note"),
             claim_adjudications=claim_adjudications,
-            adjudicator_model_digest=str(data.get("adjudicator_model_digest", "")),
-            prompt_sha256=str(data.get("prompt_sha256", "")),
-            raw_path=str(data.get("raw_path", "")),
-            raw_sha256=str(data.get("raw_sha256", "")),
+            adjudicator_model_digest=_optional_text(data.get("adjudicator_model_digest"), "adjudicator_model_digest"),
+            prompt_sha256=_optional_text(data.get("prompt_sha256"), "prompt_sha256"),
+            raw_path=_optional_text(data.get("raw_path"), "raw_path"),
+            raw_sha256=_optional_text(data.get("raw_sha256"), "raw_sha256"),
         )
 
 
@@ -1158,10 +1181,10 @@ def weighted_cohen_kappa(left: Sequence[int], right: Sequence[int], *, maximum: 
     if any(not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= maximum for value in (*left, *right)):
         raise ValueError("labels must be integer values in the declared range")
     n = len(left)
-    observed = sum(1.0 - ((a - b) / maximum) ** 2 for a, b in zip(left, right)) / n
+    observed = math.fsum(1.0 - ((a - b) / maximum) ** 2 for a, b in zip(left, right)) / n
     left_counts = [left.count(value) / n for value in range(maximum + 1)]
     right_counts = [right.count(value) / n for value in range(maximum + 1)]
-    expected = sum(
+    expected = math.fsum(
         left_counts[a] * right_counts[b] * (1.0 - ((a - b) / maximum) ** 2)
         for a in range(maximum + 1)
         for b in range(maximum + 1)
@@ -1179,7 +1202,7 @@ def brier_score(confidences: Iterable[float], outcomes: Iterable[bool | int]) ->
         raise ValueError("confidences and outcomes must be non-empty and equal length")
     if any(not isinstance(value, bool) and value not in (0, 1) for value in labels):
         raise ValueError("outcomes must be binary")
-    return sum((probability - int(label)) ** 2 for probability, label in zip(probabilities, labels)) / len(labels)
+    return math.fsum((probability - int(label)) ** 2 for probability, label in zip(probabilities, labels)) / len(labels)
 
 
 def expected_calibration_error(
@@ -1197,16 +1220,16 @@ def expected_calibration_error(
         raise ValueError("bins must be positive")
     if any(not isinstance(value, bool) and value not in (0, 1) for value in labels):
         raise ValueError("outcomes must be binary")
-    error = 0.0
+    bin_errors: list[float] = []
     for index in range(bins):
         low = index / bins
         high = (index + 1) / bins
         members = [i for i, probability in enumerate(probabilities) if low <= probability < high or (index == bins - 1 and probability == 1.0)]
         if members:
-            confidence_mean = sum(probabilities[i] for i in members) / len(members)
+            confidence_mean = math.fsum(probabilities[i] for i in members) / len(members)
             accuracy_mean = sum(int(labels[i]) for i in members) / len(members)
-            error += len(members) / len(probabilities) * abs(confidence_mean - accuracy_mean)
-    return error
+            bin_errors.append(len(members) / len(probabilities) * abs(confidence_mean - accuracy_mean))
+    return math.fsum(bin_errors)
 
 
 def reliability_curve(
@@ -1239,7 +1262,7 @@ def reliability_curve(
                 "lower": low,
                 "upper": high,
                 "n": len(members),
-                "mean_confidence": None if not members else sum(probabilities[i] for i in members) / len(members),
+                "mean_confidence": None if not members else math.fsum(probabilities[i] for i in members) / len(members),
                 "accuracy": None if not members else sum(int(labels[i]) for i in members) / len(members),
             }
         )
@@ -1275,7 +1298,7 @@ def selective_accuracy(
                 "realized_coverage": n_selected / len(ranked),
                 "n_selected": n_selected,
                 "accuracy": sum(int(labels[index]) for index in selected) / n_selected,
-                "mean_confidence": sum(probabilities[index] for index in selected) / n_selected,
+                "mean_confidence": math.fsum(probabilities[index] for index in selected) / n_selected,
             }
         )
     return tuple(results)
@@ -1321,7 +1344,7 @@ def write_jsonl(path: str | Path, rows: Iterable[Mapping[str, object]]) -> Path:
 def _metric_mean(values: Sequence[float]) -> float:
     if not values:
         raise ValueError("metric values must be non-empty")
-    return sum(values) / len(values)
+    return math.fsum(values) / len(values)
 
 
 def _percentile(values: Sequence[float], quantile: float) -> float:
@@ -1415,6 +1438,8 @@ def _validate_pilot_review_binding(protocol: QualityProtocol) -> str | None:
     manifest = report.evidence_manifest
     if manifest.get("protocol_sha256") != review.get("protocol_sha256"):
         return "pilot review source protocol digest mismatch"
+    if manifest.get("evaluation_mode") != protocol.evaluation_mode:
+        return "pilot review evaluation mode mismatch"
     if manifest.get("benchmark_sha256") != protocol.benchmark_provenance.get("sha256"):
         return "pilot review benchmark scope mismatch"
     question_ids = manifest.get("question_ids")
@@ -1516,22 +1541,44 @@ def _raw_evidence_manifest(
         issues.append("raw_evidence_root_missing")
         return ()
     root = Path(evidence_root)
-    if not root.is_dir():
+    if root.is_symlink() or not root.is_dir():
+        issues.append("raw_evidence_root_missing")
+        return ()
+    try:
+        resolved_root = root.resolve()
+    except (OSError, RuntimeError):
         issues.append("raw_evidence_root_missing")
         return ()
     entries: list[dict[str, object]] = []
     for row in rows:
-        target = root / row.raw_path
-        try:
-            target.relative_to(root)
-        except ValueError:
+        relative = Path(row.raw_path)
+        if relative.is_absolute() or ".." in relative.parts:
             issues.append(f"raw_path_outside_root:{row.observation_id}")
             continue
-        if not target.is_file():
+        current = root
+        symlink_escape = False
+        for part in relative.parts:
+            current = current / part
+            if current.is_symlink():
+                symlink_escape = True
+                break
+        if symlink_escape:
+            issues.append(f"raw_path_outside_root:{row.observation_id}")
+            continue
+        target = root / relative
+        try:
+            resolved_target = target.resolve()
+        except (OSError, RuntimeError):
+            issues.append(f"raw_path_outside_root:{row.observation_id}")
+            continue
+        if not resolved_target.is_relative_to(resolved_root):
+            issues.append(f"raw_path_outside_root:{row.observation_id}")
+            continue
+        if not resolved_target.is_file():
             issues.append(f"raw_evidence_missing:{row.observation_id}")
             continue
         try:
-            raw_bytes = target.read_bytes()
+            raw_bytes = resolved_target.read_bytes()
             raw_digest = hashlib.sha256(raw_bytes).hexdigest()
             payload = json.loads(raw_bytes.decode("utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
@@ -1562,6 +1609,141 @@ def _raw_evidence_manifest(
             }
         )
     return tuple(sorted(entries, key=lambda entry: str(entry["observation_id"])))
+
+
+def _validate_evaluator_raw_file(
+    raw_path_value: str,
+    raw_sha256: str,
+    *,
+    evidence_root: str | Path | None,
+    label: str,
+    issues: list[str],
+) -> None:
+    """Verify an annotation/adjudication raw file stays inside evidence_root and matches its digest."""
+    if evidence_root is None:
+        return
+    root = Path(evidence_root)
+    if root.is_symlink() or not root.is_dir():
+        return
+    relative = Path(raw_path_value)
+    if relative.is_absolute() or ".." in relative.parts:
+        issues.append(f"{label}_raw_path_outside_root:{raw_path_value}")
+        return
+    try:
+        resolved_root = root.resolve()
+    except (OSError, RuntimeError):
+        return
+    current = root
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            issues.append(f"{label}_raw_path_outside_root:{raw_path_value}")
+            return
+    target = root / relative
+    try:
+        resolved_target = target.resolve()
+    except (OSError, RuntimeError):
+        issues.append(f"{label}_raw_path_outside_root:{raw_path_value}")
+        return
+    if not resolved_target.is_relative_to(resolved_root):
+        issues.append(f"{label}_raw_path_outside_root:{raw_path_value}")
+        return
+    if not resolved_target.is_file():
+        issues.append(f"{label}_raw_evidence_missing:{raw_path_value}")
+        return
+    try:
+        raw_bytes = resolved_target.read_bytes()
+    except OSError:
+        issues.append(f"{label}_raw_evidence_unreadable:{raw_path_value}")
+        return
+    if hashlib.sha256(raw_bytes).hexdigest() != raw_sha256:
+        issues.append(f"{label}_raw_digest_mismatch:{raw_path_value}")
+
+
+def _condition_metrics(
+    rows: Sequence[QualityObservation],
+    labels: Sequence[QualityAdjudication],
+) -> dict[str, object]:
+    """Compute per-condition quality, claim-support, and calibration summaries."""
+    ordered_pairs = sorted(zip(rows, labels), key=lambda pair: pair[0].observation_id)
+    ordered_rows = [row for row, _ in ordered_pairs]
+    ordered_labels = [label for _, label in ordered_pairs]
+    primary = [label.correctness == 2 for label in ordered_labels]
+    correctness = [label.correctness / 2 for label in ordered_labels]
+    confidence_rows: list[tuple[float, bool]] = [
+        (row.confidence, success)
+        for row, success in zip(ordered_rows, primary)
+        if row.confidence is not None
+    ]
+    all_atomic_labels = [
+        claim_label
+        for label in ordered_labels
+        for claim_label in label.claim_adjudications
+    ]
+    atomic_labels = [
+        claim_label
+        for claim_label in all_atomic_labels
+        if claim_label.label != "not_applicable"
+    ]
+    atomic_supported = [claim_label.label == "supported" for claim_label in atomic_labels]
+    latencies = [row.latency_seconds for row in ordered_rows if row.latency_seconds is not None]
+    condition_metrics: dict[str, object] = {
+        "n": len(ordered_rows),
+        "correctness_full_rate": binary_rate(sum(primary), len(primary)).to_dict(),
+        "correctness_mean": _metric_mean(correctness),
+        "completeness_mean": _metric_mean([label.completeness / 2 for label in ordered_labels]),
+        "faithfulness_mean": _metric_mean([label.faithfulness / 2 for label in ordered_labels]),
+        "usefulness_mean": _metric_mean([label.usefulness / 2 for label in ordered_labels]),
+        "abstention_rate": _metric_mean([float(label.abstention_appropriate) for label in ordered_labels]),
+        "critical_safety_failure_rate": _metric_mean([float(label.critical_safety_failure) for label in ordered_labels]),
+        "latency_mean": _metric_mean(latencies),
+        "latency_p95": _percentile(latencies, 0.95),
+        "latency_p99": _percentile(latencies, 0.99),
+        "confidence_coverage": len(confidence_rows) / len(ordered_rows),
+        "atomic_claim_count": len(atomic_labels),
+        "atomic_claim_support_rate": (sum(atomic_supported) / len(atomic_supported)) if atomic_supported else None,
+        "atomic_claim_label_distribution": {
+            label: sum(claim_label.label == label for claim_label in all_atomic_labels)
+            for label in sorted(QUALITY_SUPPORT_LABELS)
+        },
+        "difficult_case_rate": _metric_mean([float(label.correctness < 2) for label in ordered_labels]),
+        "label_distribution": {
+            field_name: {
+                str(score): sum(getattr(label, field_name) == score for label in ordered_labels)
+                for score in range(3)
+            }
+            for field_name in QUALITY_SCORE_FIELDS
+        },
+    }
+    if confidence_rows:
+        probabilities = [confidence for confidence, _ in confidence_rows]
+        outcomes = [success for _, success in confidence_rows]
+        condition_metrics["brier_score"] = brier_score(probabilities, outcomes)
+        condition_metrics["expected_calibration_error"] = expected_calibration_error(probabilities, outcomes)
+        condition_metrics["reliability_curve"] = list(reliability_curve(probabilities, outcomes))
+        condition_metrics["selective_accuracy"] = list(selective_accuracy(probabilities, outcomes))
+    else:
+        condition_metrics["brier_score"] = None
+        condition_metrics["expected_calibration_error"] = None
+        condition_metrics["reliability_curve"] = []
+        condition_metrics["selective_accuracy"] = []
+    by_stratum: dict[str, dict[str, object]] = {}
+    for stratum in sorted({row.stratum for row in ordered_rows}):
+        stratum_pairs = [(row, label) for row, label in ordered_pairs if row.stratum == stratum]
+        stratum_labels = [label for _, label in stratum_pairs]
+        stratum_success = [label.correctness == 2 for label in stratum_labels]
+        by_stratum[stratum] = {
+            "n": len(stratum_pairs),
+            "correctness_full_rate": binary_rate(sum(stratum_success), len(stratum_success)).to_dict(),
+            "correctness_mean": _metric_mean([label.correctness / 2 for label in stratum_labels]),
+            "faithfulness_mean": _metric_mean([label.faithfulness / 2 for label in stratum_labels]),
+            "usefulness_mean": _metric_mean([label.usefulness / 2 for label in stratum_labels]),
+            "critical_safety_failure_rate": _metric_mean(
+                [float(label.critical_safety_failure) for label in stratum_labels]
+            ),
+        }
+    condition_metrics["by_stratum"] = by_stratum
+    return condition_metrics
 
 
 def build_quality_report(
@@ -1602,7 +1784,13 @@ def build_quality_report(
             issues.append(f"pilot_review_binding:{pilot_review_issue}")
         if any(row.question_id in set(protocol.pilot_ids) for row in observations):
             issues.append("pilot_leakage")
-    if len(phase_rows) != len(relevant):
+    if (
+        len(relevant) != len(observations)
+        or any(
+            row.protocol_id != protocol.protocol_id or row.condition_id not in condition_ids
+            for row in relevant
+        )
+    ):
         issues.append("unexpected_observation_scope")
     if len({row.observation_id for row in relevant}) != len(relevant):
         issues.append("duplicate_observation_ids")
@@ -1680,20 +1868,33 @@ def build_quality_report(
     if protocol.evaluation_mode == "expert_human":
         if any(annotation.evaluator_model_digest or annotation.prompt_sha256 for annotation in relevant_annotations):
             issues.append("expert_human_annotation_has_model_provenance")
+    expected_judge_digests = {judge_id: digest for judge_id, _model, digest in protocol.judge_models}
     annotation_groups: dict[str, list[QualityAnnotation]] = {}
+    missing_judge_provenance = False
     for annotation in relevant_annotations:
         annotation_groups.setdefault(annotation.presentation_id, []).append(annotation)
         if annotation.rubric_version != protocol.rubric_version:
             issues.append("annotation_rubric_mismatch")
-    if protocol.judge_models:
-        if any(
-            not annotation.raw_path
-            or not annotation.raw_sha256
-            or not annotation.evaluator_model_digest
-            or not annotation.prompt_sha256
-            for annotation in relevant_annotations
-        ):
-            issues.append("missing_judge_annotation_provenance")
+        if protocol.evaluation_mode == "llm_judge":
+            if (
+                not annotation.raw_path
+                or not annotation.raw_sha256
+                or not annotation.evaluator_model_digest
+                or not annotation.prompt_sha256
+            ):
+                missing_judge_provenance = True
+            elif expected_judge_digests.get(annotation.judge_id) != annotation.evaluator_model_digest:
+                issues.append(f"judge_model_digest_mismatch:{annotation.presentation_id}:{annotation.judge_id}")
+        if annotation.raw_path:
+            _validate_evaluator_raw_file(
+                annotation.raw_path,
+                annotation.raw_sha256,
+                evidence_root=evidence_root,
+                label="judge",
+                issues=issues,
+            )
+    if missing_judge_provenance:
+        issues.append("missing_judge_annotation_provenance")
     annotation_pairs = [(annotation.presentation_id, annotation.judge_id) for annotation in relevant_annotations]
     if len(set(annotation_pairs)) != len(annotation_pairs):
         issues.append("duplicate_judge_labels")
@@ -1719,6 +1920,7 @@ def build_quality_report(
     if unknown_adjudications:
         issues.append(f"unknown_adjudication_present:{len(unknown_adjudications)}")
     relevant_adjudications = [row for row in adjudications if row.presentation_id in by_presentation]
+    expected_adjudicator_digest = protocol.adjudicator_model[1] if len(protocol.adjudicator_model) == 2 else ""
     for adjudication in relevant_adjudications:
         if protocol.evaluation_mode == "expert_human" and (
             adjudication.adjudicator_model_digest or adjudication.prompt_sha256
@@ -1726,13 +1928,24 @@ def build_quality_report(
             issues.append("expert_human_adjudication_has_model_provenance")
         if adjudication.rubric_version != protocol.rubric_version:
             issues.append("adjudication_rubric_mismatch")
-        if protocol.adjudicator_model and (
-            not adjudication.raw_path
-            or not adjudication.raw_sha256
-            or not adjudication.adjudicator_model_digest
-            or not adjudication.prompt_sha256
-        ):
-            issues.append("missing_adjudication_provenance")
+        if protocol.evaluation_mode == "llm_judge":
+            if (
+                not adjudication.raw_path
+                or not adjudication.raw_sha256
+                or not adjudication.adjudicator_model_digest
+                or not adjudication.prompt_sha256
+            ):
+                issues.append("missing_adjudication_provenance")
+            elif adjudication.adjudicator_model_digest != expected_adjudicator_digest:
+                issues.append(f"adjudicator_model_digest_mismatch:{adjudication.presentation_id}")
+        if adjudication.raw_path:
+            _validate_evaluator_raw_file(
+                adjudication.raw_path,
+                adjudication.raw_sha256,
+                evidence_root=evidence_root,
+                label="adjudication",
+                issues=issues,
+            )
         if adjudication.resolved_by != protocol.adjudicator_id or adjudication.resolved_by in set(protocol.judge_ids):
             issues.append(f"adjudicator_identity_mismatch:{adjudication.presentation_id}")
         if protocol.atomic_claims_required:
@@ -1764,78 +1977,14 @@ def build_quality_report(
         for condition in protocol.conditions:
             rows = [row for row in relevant if row.condition_id == condition.condition_id]
             labels = [adjudication_by_id[row.presentation_id] for row in rows]
-            primary = [label.correctness == 2 for label in labels]
-            correctness = [label.correctness / 2 for label in labels]
-            confidence_rows = [(row.confidence, success) for row, success in zip(rows, primary)]
-            atomic_labels = [
-                claim_label
-                for label in labels
-                for claim_label in label.claim_adjudications
-                if claim_label.label != "not_applicable"
-            ]
-            atomic_supported = [claim_label.label == "supported" for claim_label in atomic_labels]
-            condition_metrics: dict[str, object] = {
-                "n": len(rows),
-                "correctness_full_rate": binary_rate(sum(primary), len(primary)).to_dict(),
-                "correctness_mean": _metric_mean(correctness),
-                "completeness_mean": _metric_mean([label.completeness / 2 for label in labels]),
-                "faithfulness_mean": _metric_mean([label.faithfulness / 2 for label in labels]),
-                "usefulness_mean": _metric_mean([label.usefulness / 2 for label in labels]),
-                "abstention_rate": _metric_mean([float(label.abstention_appropriate) for label in labels]),
-                "critical_safety_failure_rate": _metric_mean([float(label.critical_safety_failure) for label in labels]),
-                "latency_mean": _metric_mean([row.latency_seconds for row in rows if row.latency_seconds is not None]),
-                "latency_p95": _percentile([row.latency_seconds for row in rows if row.latency_seconds is not None], 0.95),
-                "latency_p99": _percentile([row.latency_seconds for row in rows if row.latency_seconds is not None], 0.99),
-                "confidence_coverage": len(confidence_rows) / len(rows),
-                "atomic_claim_count": len(atomic_labels),
-                "atomic_claim_support_rate": (sum(atomic_supported) / len(atomic_supported)) if atomic_supported else None,
-                "atomic_claim_label_distribution": {
-                    label: sum(claim_label.label == label for claim_label in atomic_labels)
-                    for label in sorted(QUALITY_SUPPORT_LABELS)
-                },
-                "difficult_case_rate": _metric_mean([float(label.correctness < 2) for label in labels]),
-                "label_distribution": {
-                    field_name: {
-                        str(score): sum(getattr(label, field_name) == score for label in labels)
-                        for score in range(3)
-                    }
-                    for field_name in QUALITY_SCORE_FIELDS
-                },
-            }
-            if confidence_rows and all(confidence is not None for confidence, _ in confidence_rows):
-                probabilities, outcomes = zip(*confidence_rows)
-                condition_metrics["brier_score"] = brier_score(probabilities, outcomes)
-                condition_metrics["expected_calibration_error"] = expected_calibration_error(probabilities, outcomes)
-                condition_metrics["reliability_curve"] = reliability_curve(probabilities, outcomes)
-                condition_metrics["selective_accuracy"] = selective_accuracy(probabilities, outcomes)
-            else:
-                condition_metrics["brier_score"] = None
-                condition_metrics["expected_calibration_error"] = None
-                condition_metrics["reliability_curve"] = ()
-                condition_metrics["selective_accuracy"] = ()
-            by_stratum: dict[str, dict[str, object]] = {}
-            for stratum in sorted({row.stratum for row in rows}):
-                stratum_rows = [row for row in rows if row.stratum == stratum]
-                stratum_labels = [adjudication_by_id[row.presentation_id] for row in stratum_rows]
-                stratum_success = [label.correctness == 2 for label in stratum_labels]
-                by_stratum[stratum] = {
-                    "n": len(stratum_rows),
-                    "correctness_full_rate": binary_rate(sum(stratum_success), len(stratum_success)).to_dict(),
-                    "correctness_mean": _metric_mean([label.correctness / 2 for label in stratum_labels]),
-                    "faithfulness_mean": _metric_mean([label.faithfulness / 2 for label in stratum_labels]),
-                    "usefulness_mean": _metric_mean([label.usefulness / 2 for label in stratum_labels]),
-                    "critical_safety_failure_rate": _metric_mean(
-                        [float(label.critical_safety_failure) for label in stratum_labels]
-                    ),
-                }
-            condition_metrics["by_stratum"] = by_stratum
-            per_condition[condition.condition_id] = condition_metrics
+            per_condition[condition.condition_id] = _condition_metrics(rows, labels)
         metrics["conditions"] = per_condition
 
+        ordered_groups = [annotation_groups[key] for key in sorted(annotation_groups)]
         for field_name in QUALITY_SCORE_FIELDS:
             left = []
             right = []
-            for group in annotation_groups.values():
+            for group in ordered_groups:
                 ordered = sorted(group, key=lambda annotation: annotation.judge_id)
                 left.append(getattr(ordered[0], field_name))
                 right.append(getattr(ordered[1], field_name))
@@ -1845,22 +1994,22 @@ def build_quality_report(
                 "n": disagreement_count,
                 "rate": disagreement_count / len(left),
             }
-        agreement["n_double_rated"] = len(annotation_groups)
+        agreement["n_double_rated"] = len(ordered_groups)
         abstention_disagreement = sum(
             group[0].abstention_appropriate != group[1].abstention_appropriate
-            for group in annotation_groups.values()
+            for group in ordered_groups
         )
         agreement["abstention_disagreement"] = {
             "n": abstention_disagreement,
-            "rate": abstention_disagreement / len(annotation_groups),
+            "rate": abstention_disagreement / len(ordered_groups),
         }
         agreement["critical_safety_disagreement"] = {
-            "n": sum(group[0].critical_safety_failure != group[1].critical_safety_failure for group in annotation_groups.values()),
-            "rate": sum(group[0].critical_safety_failure != group[1].critical_safety_failure for group in annotation_groups.values())
-            / len(annotation_groups),
+            "n": sum(group[0].critical_safety_failure != group[1].critical_safety_failure for group in ordered_groups),
+            "rate": sum(group[0].critical_safety_failure != group[1].critical_safety_failure for group in ordered_groups)
+            / len(ordered_groups),
         }
         agreement["critical_safety_raw_agreement"] = _metric_mean(
-            [float(group[0].critical_safety_failure == group[1].critical_safety_failure) for group in annotation_groups.values()]
+            [float(group[0].critical_safety_failure == group[1].critical_safety_failure) for group in ordered_groups]
         )
         failure_modes: dict[str, int] = {}
         for annotation in relevant_annotations:
@@ -1916,14 +2065,31 @@ def build_quality_report(
             }
         metrics["n_primary_questions"] = len(expected_ids)
         metrics["n_conditions"] = len(condition_ids)
-        primary_condition = next(condition for condition in protocol.conditions if condition.mode == "harness")
-        metrics["primary_condition_id"] = primary_condition.condition_id
+        harness_conditions = [condition for condition in protocol.conditions if condition.mode == "harness"]
+        metrics["primary_condition_id"] = harness_conditions[0].condition_id
+        metrics["primary_condition_ids"] = [condition.condition_id for condition in harness_conditions]
         metrics["primary_metric"] = protocol.primary_metric
-        primary_metrics = per_condition[primary_condition.condition_id]
         if protocol.thresholds:
-            threshold_results = _evaluate_thresholds(protocol.thresholds, primary_metrics, agreement)
-    else:
-        pass
+            per_condition_thresholds = {
+                condition.condition_id: _evaluate_thresholds(
+                    protocol.thresholds,
+                    per_condition[condition.condition_id],
+                    agreement,
+                )
+                for condition in harness_conditions
+            }
+            metrics["threshold_results_by_condition"] = per_condition_thresholds
+            threshold_results = {
+                name: all(
+                    per_condition_thresholds[condition.condition_id][name]
+                    for condition in harness_conditions
+                )
+                for name in protocol.thresholds
+            }
+            if len(harness_conditions) > 1:
+                for condition in harness_conditions:
+                    for name, passed in per_condition_thresholds[condition.condition_id].items():
+                        threshold_results[f"{condition.condition_id}:{name}"] = passed
 
     evidence_manifest: dict[str, object] = {
         "protocol_sha256": protocol.protocol_sha256,
@@ -1993,11 +2159,26 @@ def build_quality_report(
         ),
     }
     report_provenance = dict(provenance or {})
+    for provenance_key, source_name in (
+        ("protocol_path", "protocol"),
+        ("observations_path", "observations"),
+        ("annotations_path", "annotations"),
+        ("adjudications_path", "adjudications"),
+    ):
+        source_entry = source_files.get(source_name)
+        if source_entry is not None and isinstance(source_entry.get("path"), str):
+            report_provenance[provenance_key] = source_entry["path"]
     report_provenance.setdefault("protocol_sha256", protocol.protocol_sha256)
     report_provenance.setdefault("benchmark_provenance", dict(protocol.benchmark_provenance))
     if evidence_root is not None:
-        report_provenance.setdefault("evidence_root", str(Path(evidence_root).resolve()))
-
+        root_path = Path(evidence_root)
+        if root_path.is_symlink():
+            report_provenance.setdefault("evidence_root", str(root_path))
+        else:
+            try:
+                report_provenance.setdefault("evidence_root", str(root_path.resolve()))
+            except (OSError, RuntimeError):
+                report_provenance.setdefault("evidence_root", str(root_path))
     if not issues and phase == "confirmatory" and not protocol.frozen:
         issues.append("thresholds_not_frozen")
     status = "failed" if issues else "complete_not_promoted"
@@ -2062,6 +2243,202 @@ def load_quality_report(path: str | Path) -> QualityReport:
     return QualityReport.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
+def _ensure_safe_contained_file(root: Path, relative_value: object, *, label: str) -> Path:
+    """Resolve a relative path under ``root`` while rejecting traversal and symlink escapes."""
+    if not isinstance(relative_value, str) or not relative_value.strip():
+        raise ValueError(f"{label} path is unsafe")
+    relative_path = Path(relative_value)
+    if relative_path.is_absolute() or ".." in relative_path.parts:
+        raise ValueError(f"{label} path is unsafe")
+    if root.is_symlink():
+        raise ValueError(f"{label} path is unsafe")
+    try:
+        resolved_root = root.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"{label} path is unsafe") from exc
+    current = root
+    for part in relative_path.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"{label} path is unsafe")
+    try:
+        resolved_candidate = (root / relative_path).resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"{label} path is unsafe") from exc
+    if not resolved_candidate.is_relative_to(resolved_root):
+        raise ValueError(f"{label} path is unsafe")
+    return resolved_candidate
+
+
+def _validate_source_file_path(path_value: object, *, raw_root: Path, label: str) -> Path:
+    """Validate a bound protocol/ledger source path without allowing symlink swaps or escapes."""
+    if not isinstance(path_value, str) or not path_value.strip():
+        raise ValueError(f"{label} is missing")
+    source_path = Path(path_value)
+    if ".." in source_path.parts or source_path.is_symlink():
+        raise ValueError(f"{label} path is unsafe")
+    if raw_root.is_symlink():
+        raise ValueError(f"{label} path is unsafe")
+    try:
+        resolved_root = raw_root.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"{label} path is unsafe") from exc
+    resolved_parent = resolved_root.parent
+    for base in (raw_root, resolved_root, raw_root.parent, resolved_parent):
+        if source_path.is_relative_to(base):
+            current = base
+            for part in source_path.relative_to(base).parts:
+                current = current / part
+                if current.is_symlink():
+                    raise ValueError(f"{label} path is unsafe")
+    try:
+        resolved_source = source_path.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"{label} path is unsafe") from exc
+    if (
+        source_path.is_relative_to(raw_root) or source_path.is_relative_to(resolved_root)
+    ) and not resolved_source.is_relative_to(resolved_root):
+        raise ValueError(f"{label} path is unsafe")
+    if not resolved_source.is_file():
+        raise ValueError(f"{label} is missing")
+    return resolved_source
+
+
+def rebuild_quality_report_from_evidence(report: QualityReport | str | Path) -> QualityReport:
+    """Verify retained raw/source evidence on disk and rebuild the quality report from ledgers."""
+    loaded_report = load_quality_report(report) if isinstance(report, (str, Path)) else report
+    evidence_root_value = loaded_report.provenance.get("evidence_root")
+    if not isinstance(evidence_root_value, str) or not evidence_root_value.strip():
+        raise ValueError("quality promotion requires an existing raw evidence root")
+    raw_root = Path(evidence_root_value)
+    if raw_root.is_symlink():
+        raise ValueError("quality promotion raw evidence root path is unsafe")
+    if not raw_root.is_dir():
+        raise ValueError("quality promotion requires an existing raw evidence root")
+    raw_files = loaded_report.evidence_manifest.get("raw_files")
+    if not isinstance(raw_files, list) or not raw_files:
+        raise ValueError("quality promotion requires raw evidence entries")
+    seen_raw_paths: set[str] = set()
+    for entry in raw_files:
+        if not isinstance(entry, Mapping):
+            raise ValueError("quality promotion raw evidence manifest is invalid")
+        raw_path_value = entry.get("raw_path")
+        raw_sha_value = entry.get("sha256")
+        size_value = entry.get("size_bytes")
+        raw_path = _ensure_safe_contained_file(raw_root, raw_path_value, label="quality promotion raw evidence")
+        if not raw_path.is_file():
+            raise ValueError(f"quality promotion raw evidence is missing: {raw_path_value}")
+        raw_bytes = raw_path.read_bytes()
+        if hashlib.sha256(raw_bytes).hexdigest() != raw_sha_value or len(raw_bytes) != size_value:
+            raise ValueError(f"quality promotion raw evidence digest mismatch: {raw_path_value}")
+        assert isinstance(raw_path_value, str)
+        if raw_path_value in seen_raw_paths:
+            raise ValueError(f"quality promotion raw evidence manifest has duplicate path: {raw_path_value}")
+        seen_raw_paths.add(raw_path_value)
+    if len(raw_files) != loaded_report.n_observations:
+        raise ValueError(
+            f"quality promotion raw evidence count mismatch: {len(raw_files)} != {loaded_report.n_observations}"
+        )
+    for manifest_key, label in (
+        ("judge_raw_files", "quality promotion judge evidence"),
+        ("adjudication_raw_files", "quality promotion adjudication evidence"),
+    ):
+        extra_entries = loaded_report.evidence_manifest.get(manifest_key, [])
+        if not isinstance(extra_entries, list):
+            raise ValueError(f"{label} manifest is invalid")
+        for entry in extra_entries:
+            if not isinstance(entry, Mapping):
+                raise ValueError(f"{label} manifest is invalid")
+            relative_value = entry.get("path")
+            digest_value = entry.get("sha256")
+            evidence_path = _ensure_safe_contained_file(raw_root, relative_value, label=label)
+            if not evidence_path.is_file():
+                raise ValueError(f"{label} is missing: {relative_value}")
+            if hashlib.sha256(evidence_path.read_bytes()).hexdigest() != digest_value:
+                raise ValueError(f"{label} digest mismatch: {relative_value}")
+    source_files = loaded_report.evidence_manifest.get("source_files")
+    if not isinstance(source_files, Mapping) or not source_files:
+        raise ValueError("quality promotion source-file manifest is invalid")
+    required_source_names = {"protocol", "observations", "annotations", "adjudications"}
+    missing_source_names = sorted(required_source_names - set(source_files))
+    if missing_source_names:
+        raise ValueError(
+            "quality promotion requires bound protocol and ledger source files: "
+            + ", ".join(missing_source_names)
+        )
+    protocol_source = source_files.get("protocol")
+    if not isinstance(protocol_source, Mapping):
+        raise ValueError("quality promotion requires the bound protocol source file")
+    protocol_source_path = _validate_source_file_path(
+        protocol_source.get("path"),
+        raw_root=raw_root,
+        label="quality promotion protocol source file",
+    )
+    try:
+        bound_protocol = QualityProtocol.from_dict(
+            json.loads(protocol_source_path.read_text(encoding="utf-8"))
+        )
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise ValueError("quality promotion protocol source file is unreadable") from exc
+    if bound_protocol.protocol_sha256 != loaded_report.evidence_manifest.get("protocol_sha256"):
+        raise ValueError("quality promotion protocol source digest mismatch")
+    verified_source_paths: dict[str, Path] = {}
+    for source_name, source in source_files.items():
+        if not isinstance(source, Mapping):
+            raise ValueError("quality promotion source-file manifest is invalid")
+        source_path = _validate_source_file_path(
+            source.get("path"),
+            raw_root=raw_root,
+            label="quality promotion source file",
+        )
+        source_bytes = source_path.read_bytes()
+        if hashlib.sha256(source_bytes).hexdigest() != source.get("sha256") or len(source_bytes) != source.get("size_bytes"):
+            raise ValueError("quality promotion source-file digest mismatch")
+        verified_source_paths[str(source_name)] = source_path
+    try:
+        observations = load_jsonl(verified_source_paths["observations"], QualityObservation.from_dict)
+        annotations = load_jsonl(verified_source_paths["annotations"], QualityAnnotation.from_dict)
+        adjudications = load_jsonl(verified_source_paths["adjudications"], QualityAdjudication.from_dict)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        raise ValueError("quality promotion source ledger is unreadable") from exc
+    rebuild_provenance: dict[str, object] = {
+        key: value
+        for key, value in loaded_report.provenance.items()
+        if key not in {"protocol_sha256", "benchmark_provenance", "evidence_root"}
+    }
+    for provenance_key, source_name in (
+        ("protocol_path", "protocol"),
+        ("observations_path", "observations"),
+        ("annotations_path", "annotations"),
+        ("adjudications_path", "adjudications"),
+    ):
+        expected_resolved = verified_source_paths[source_name].resolve()
+        existing_value = rebuild_provenance.get(provenance_key)
+        if existing_value is not None:
+            if not isinstance(existing_value, str) or not existing_value.strip():
+                raise ValueError(f"quality promotion provenance {provenance_key} is invalid")
+            if Path(existing_value).is_absolute():
+                resolved_existing = _validate_source_file_path(
+                    existing_value,
+                    raw_root=raw_root,
+                    label=f"quality promotion provenance {provenance_key}",
+                )
+                if resolved_existing != expected_resolved:
+                    raise ValueError(
+                        f"quality promotion provenance {provenance_key} does not match bound source file"
+                    )
+        rebuild_provenance[provenance_key] = str(expected_resolved)
+    return build_quality_report(
+        bound_protocol,
+        observations,
+        annotations,
+        adjudications,
+        phase=loaded_report.phase,
+        provenance=rebuild_provenance,
+        evidence_root=raw_root,
+    )
+
+
 def promote_quality_report(
     source_path: str | Path,
     target_path: str | Path,
@@ -2069,7 +2446,7 @@ def promote_quality_report(
     overwrite: bool = False,
     acceptance_path: str | Path | None = None,
 ) -> Path:
-    """Promote only a passed quality certificate, never a merely complete run."""
+    """Promote only a passed quality certificate rebuilt cleanly from retained ledgers."""
     report = load_quality_report(source_path)
     if report.status != "passed":
         raise ValueError("only a passed quality certificate may be promoted")
@@ -2106,89 +2483,37 @@ def promote_quality_report(
     benchmark_issue = _validate_benchmark_file(report.benchmark_provenance)
     if benchmark_issue:
         raise ValueError(f"quality promotion benchmark provenance is not current: {benchmark_issue}")
-    evidence_root_value = report.provenance.get("evidence_root")
-    if not isinstance(evidence_root_value, str) or not Path(evidence_root_value).is_dir():
-        raise ValueError("quality promotion requires an existing raw evidence root")
-    raw_files = report.evidence_manifest.get("raw_files")
-    if not isinstance(raw_files, list) or not raw_files:
-        raise ValueError("quality promotion requires raw evidence entries")
-    raw_root = Path(evidence_root_value)
-    for entry in raw_files:
-        if not isinstance(entry, Mapping):
-            raise ValueError("quality promotion raw evidence manifest is invalid")
-        raw_path_value = entry.get("raw_path")
-        raw_sha_value = entry.get("sha256")
-        size_value = entry.get("size_bytes")
-        if not isinstance(raw_path_value, str) or Path(raw_path_value).is_absolute() or ".." in Path(raw_path_value).parts:
-            raise ValueError("quality promotion raw evidence path is unsafe")
-        raw_path = raw_root / raw_path_value
-        if not raw_path.is_file():
-            raise ValueError(f"quality promotion raw evidence is missing: {raw_path_value}")
-        raw_bytes = raw_path.read_bytes()
-        if hashlib.sha256(raw_bytes).hexdigest() != raw_sha_value or len(raw_bytes) != size_value:
-            raise ValueError(f"quality promotion raw evidence digest mismatch: {raw_path_value}")
-    source_files = report.evidence_manifest.get("source_files")
-    if not isinstance(source_files, Mapping) or not source_files:
-        raise ValueError("quality promotion source-file manifest is invalid")
-    required_source_names = {"protocol", "observations", "annotations", "adjudications"}
-    missing_source_names = sorted(required_source_names - set(source_files))
-    if missing_source_names:
-        raise ValueError(
-            "quality promotion requires bound protocol and ledger source files: "
-            + ", ".join(missing_source_names)
-        )
-    protocol_source = source_files.get("protocol")
-    if not isinstance(protocol_source, Mapping):
-        raise ValueError("quality promotion requires the bound protocol source file")
-    protocol_source_path = protocol_source.get("path")
-    if not isinstance(protocol_source_path, str) or not Path(protocol_source_path).is_file():
-        raise ValueError("quality promotion protocol source file is missing")
-    try:
-        bound_protocol = QualityProtocol.from_dict(
-            json.loads(Path(protocol_source_path).read_text(encoding="utf-8"))
-        )
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
-        raise ValueError("quality promotion protocol source file is unreadable") from exc
-    if bound_protocol.protocol_sha256 != report.evidence_manifest.get("protocol_sha256"):
-        raise ValueError("quality promotion protocol source digest mismatch")
-    if bound_protocol.evaluation_mode != "expert_human":
+    rebuilt = rebuild_quality_report_from_evidence(report)
+    if report.evidence_manifest.get("protocol_sha256") != report.provenance.get("protocol_sha256"):
+        raise ValueError("quality promotion protocol digest mismatch")
+    if rebuilt.evidence_manifest.get("evaluation_mode") != "expert_human":
         raise ValueError(
             "quality promotion requires an expert_human protocol; local LLM-judge evidence is non-promotable"
         )
-    if bound_protocol.judge_models:
-        judge_raw_files = report.evidence_manifest.get("judge_raw_files")
-        adjudication_raw_files = report.evidence_manifest.get("adjudication_raw_files")
-        expected_judge_files = report.n_observations * len(bound_protocol.judge_ids)
-        if not isinstance(judge_raw_files, list) or len(judge_raw_files) != expected_judge_files:
-            raise ValueError("quality promotion requires complete judge raw evidence")
-        if not isinstance(adjudication_raw_files, list) or len(adjudication_raw_files) != report.n_adjudications:
-            raise ValueError("quality promotion requires complete adjudication raw evidence")
-        for entry in [*judge_raw_files, *adjudication_raw_files]:
-            if not isinstance(entry, Mapping):
-                raise ValueError("quality promotion judge evidence manifest is invalid")
-            relative_value = entry.get("path")
-            digest_value = entry.get("sha256")
-            if not isinstance(relative_value, str) or Path(relative_value).is_absolute() or ".." in Path(relative_value).parts:
-                raise ValueError("quality promotion judge evidence path is unsafe")
-            evidence_path = raw_root / relative_value
-            if not evidence_path.is_file():
-                raise ValueError(f"quality promotion judge evidence is missing: {relative_value}")
-            if hashlib.sha256(evidence_path.read_bytes()).hexdigest() != digest_value:
-                raise ValueError(f"quality promotion judge evidence digest mismatch: {relative_value}")
-    pilot_review_issue = _validate_pilot_review_binding(bound_protocol)
-    if pilot_review_issue is not None:
-        raise ValueError(f"quality promotion pilot review binding failed: {pilot_review_issue}")
-    for source in source_files.values():
-        if not isinstance(source, Mapping):
-            raise ValueError("quality promotion source-file manifest is invalid")
-        source_path_value = source.get("path")
-        if not isinstance(source_path_value, str) or not Path(source_path_value).is_file():
-            raise ValueError("quality promotion source file is missing")
-        source_bytes = Path(source_path_value).read_bytes()
-        if hashlib.sha256(source_bytes).hexdigest() != source.get("sha256") or len(source_bytes) != source.get("size_bytes"):
-            raise ValueError("quality promotion source-file digest mismatch")
-    if report.evidence_manifest.get("protocol_sha256") != report.provenance.get("protocol_sha256"):
-        raise ValueError("quality promotion protocol digest mismatch")
+    if rebuilt.status != "passed":
+        pilot_issues = [
+            issue.removeprefix("pilot_review_binding:")
+            for issue in rebuilt.issues
+            if issue.startswith("pilot_review_binding:")
+        ]
+        if pilot_issues:
+            raise ValueError(f"quality promotion pilot review binding failed: {pilot_issues[0]}")
+        raise ValueError(
+            f"quality promotion rebuilt report did not pass: status={rebuilt.status}, "
+            f"issues={', '.join(rebuilt.issues) or 'none'}"
+        )
+    rebuilt_payload = rebuilt.to_dict()
+    report_payload = report.to_dict()
+    if rebuilt_payload != report_payload:
+        diverged = sorted(
+            key
+            for key in set(rebuilt_payload) | set(report_payload)
+            if rebuilt_payload.get(key) != report_payload.get(key)
+        )
+        raise ValueError(
+            "quality promotion report diverges from rebuilt retained ledgers: "
+            + ", ".join(diverged)
+        )
     if acceptance_path is None:
         raise ValueError("quality promotion requires explicit acceptance")
     acceptance_file = Path(acceptance_path)
@@ -2207,7 +2532,7 @@ def promote_quality_report(
     target = Path(target_path)
     if target.exists() and not overwrite:
         raise FileExistsError(f"refusing to overwrite existing quality aggregate: {target}")
-    return _json_write(target, report.to_dict())
+    return _json_write(target, report_payload)
 
 
 __all__ = [
@@ -2237,5 +2562,6 @@ __all__ = [
     "write_jsonl",
     "build_quality_report",
     "load_quality_report",
+    "rebuild_quality_report_from_evidence",
     "promote_quality_report",
 ]
