@@ -5,8 +5,12 @@ the real Ollama embedder is exercised when a model is live and skipped otherwise
 Nothing is mocked.
 """
 
+import os
+
 import pytest
 
+from src.evaluation.schemas import LearnedRetrievalPayload
+from src.evaluation.statistics import wilson_interval
 from src.retrieval.learned import (
     DEFAULT_DOCUMENT_PREFIX,
     DEFAULT_EMBED_MODEL,
@@ -15,6 +19,7 @@ from src.retrieval.learned import (
     _with_prefix,
     embed_model_available,
     model_metadata_from_tags,
+    summarize_paraphrase_rows,
     surrogate_recall_at_1,
 )
 
@@ -72,8 +77,8 @@ class TestWithPrefix:
 
 
 @pytest.mark.skipif(
-    not embed_model_available(),
-    reason=f"needs a live Ollama serving {DEFAULT_EMBED_MODEL}",
+    os.environ.get("THALIA_LIVE_TESTS") != "1" or not embed_model_available(),
+    reason=f"opt-in THALIA_LIVE_TESTS=1 and a live Ollama serving {DEFAULT_EMBED_MODEL}",
 )
 class TestRealLearnedEmbedder:
     """Exercises a real neural embedder; the learned lane must beat the surrogate."""
@@ -103,3 +108,52 @@ class TestRealLearnedEmbedder:
 
         session = "User: the cat is grey.\nUser: the wifi password is bluefish42.\nUser: lunch is at noon."
         assert "bluefish42" in dense_rag_answer(session, "What is the wifi password?").lower()
+
+
+class TestPartialAccounting:
+    def test_partial_failure_uses_evaluated_denominator(self):
+        rows = [
+            {"probe": 1, "family": "schedule", "surrogate_hit": True, "learned_hit": True, "error_class": None},
+            {"probe": 2, "family": "location", "surrogate_hit": False, "learned_hit": None, "error_class": "URLError"},
+            {"probe": 3, "family": "quantity", "surrogate_hit": True, "learned_hit": None, "error_class": "URLError"},
+            {"probe": 4, "family": "identity", "surrogate_hit": False, "learned_hit": None, "error_class": "URLError"},
+        ]
+        summary = summarize_paraphrase_rows(rows)
+        assert summary["sample_accounting"] == {
+            "unit": "paraphrase_probe",
+            "n_requested": 4,
+            "n_evaluated": 1,
+            "n_failed": 3,
+        }
+        assert summary["learned_rate"]["trials"] == 1
+        assert summary["learned_rate"]["successes"] == 1
+        assert summary["learned_recall_ci"] == wilson_interval(1, 1)
+        assert summary["surrogate_recall_ci"] == wilson_interval(2, 4)
+
+        payload = LearnedRetrievalPayload.from_json(summary)
+        assert payload.n_probes == 4
+        assert payload.n_evaluated == 1
+        assert payload.n_failed == 3
+        assert payload.learned_successes == 1
+        assert payload.surrogate_n == 4
+        assert payload.surrogate_successes == 2
+
+    def test_all_failed_sets_learned_metrics_to_none(self):
+        rows = [
+            {"probe": 1, "family": "schedule", "surrogate_hit": True, "learned_hit": None, "error_class": "TimeoutError"},
+            {"probe": 2, "family": "location", "surrogate_hit": False, "learned_hit": None, "error_class": "TimeoutError"},
+        ]
+        summary = summarize_paraphrase_rows(rows)
+        assert summary["learned_recall_at_1"] is None
+        assert summary["learned_rate"] is None
+        assert summary["learned_recall_ci"] is None
+        assert summary["paired_binary_comparison"] is None
+        assert summary["surrogate_recall_ci"] == wilson_interval(1, 2)
+        assert summary["sample_accounting"]["n_evaluated"] == 0
+        assert summary["sample_accounting"]["n_failed"] == 2
+
+        payload = LearnedRetrievalPayload.from_json(summary)
+        assert payload.learned_recall_at_1 is None
+        assert payload.learned_recall_ci is None
+        assert payload.n_evaluated == 0
+        assert payload.n_failed == 2

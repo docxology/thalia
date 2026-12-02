@@ -109,20 +109,24 @@ class GEPAOptimizer:
         )[0]
         try:
             if weakest == "grounding":
+                if self.max_top_k <= 0 or self.max_evidence_cap <= 0:
+                    return config
                 return config.with_(
-                    top_k=min(self.max_top_k, config.top_k + 1),
-                    max_evidence=min(self.max_evidence_cap, config.max_evidence + 1),
+                    top_k=max(config.top_k, min(self.max_top_k, config.top_k + 1)),
+                    max_evidence=max(config.max_evidence, min(self.max_evidence_cap, config.max_evidence + 1)),
                 )
             if weakest == "accuracy":
+                if self.max_windows_cap <= 0:
+                    return config
                 return config.with_(
-                    max_windows=min(self.max_windows_cap, config.max_windows + 2),
+                    max_windows=max(config.max_windows, min(self.max_windows_cap, config.max_windows + 2)),
                     lexical_weight=0.8,
                     semantic_weight=0.2,
                 )
             # efficiency
             return config.with_(
-                top_k=max(2, config.top_k - 1),
-                max_evidence=max(1, config.max_evidence - 1),
+                top_k=min(config.top_k, max(2, config.top_k - 1)),
+                max_evidence=min(config.max_evidence, max(1, config.max_evidence - 1)),
             )
         except ValueError:
             return config

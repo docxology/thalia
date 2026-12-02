@@ -1362,35 +1362,73 @@ def plot_paraphrase_retrieval(data: LearnedRetrievalPayload, output_path: str | 
     """
     path = _prepare(output_path)
     labels = ["Hashing surrogate\n(char-trigram)", f"Learned embedder\n({data.model})"]
-    values = [data.surrogate_recall_at_1, data.learned_recall_at_1]
-    n = data.n_probes
-    counts = [round(v * n) for v in values]
+    surrogate_n = data.surrogate_n if data.surrogate_n is not None else data.n_probes
+    learned_n = (
+        data.n_evaluated
+        if data.n_evaluated is not None
+        else (0 if data.learned_recall_at_1 is None else data.n_probes)
+    )
+    n_failed = data.n_failed if data.n_failed > 0 else max(0, data.n_probes - learned_n)
+    surrogate_count = (
+        data.surrogate_successes
+        if data.surrogate_successes is not None
+        else round(data.surrogate_recall_at_1 * surrogate_n)
+    )
+    learned_available = learned_n > 0 and data.learned_recall_at_1 is not None
+    learned_value = float(data.learned_recall_at_1) if learned_available and data.learned_recall_at_1 is not None else 0.0
+    learned_count = (
+        0
+        if not learned_available
+        else (
+            data.learned_successes
+            if data.learned_successes is not None
+            else round(learned_value * learned_n)
+        )
+    )
+    values = [data.surrogate_recall_at_1, learned_value]
     colors = [PALETTE["muted"], PALETTE["semantic"]]
 
     fig, ax = plt.subplots(figsize=(5.4, 4.0))
-    errors = None
-    if data.surrogate_recall_ci is not None and data.learned_recall_ci is not None:
-        complete_intervals = [data.surrogate_recall_ci, data.learned_recall_ci]
-        errors = [
-            [value - float(interval[1]) for value, interval in zip(values, complete_intervals)],
-            [float(interval[2]) - value for value, interval in zip(values, complete_intervals)],
-        ]
-    bars = ax.bar(labels, values, yerr=errors, capsize=4, color=colors, edgecolor=PALETTE["ink"], linewidth=0.6, width=0.6, error_kw={"elinewidth": 1.1})
+    bars = ax.bar(labels, values, color=colors, edgecolor=PALETTE["ink"], linewidth=0.6, width=0.6)
+    intervals = [data.surrogate_recall_ci, data.learned_recall_ci if learned_available else None]
+    for bar, value, interval, n_obs in zip(bars, values, intervals, [surrogate_n, learned_n]):
+        if interval is not None and n_obs > 0:
+            low_err = max(0.0, value - float(interval[1]))
+            high_err = max(0.0, float(interval[2]) - value)
+            ax.errorbar(
+                bar.get_x() + bar.get_width() / 2,
+                value,
+                yerr=[[low_err], [high_err]],
+                fmt="none",
+                ecolor=PALETTE["ink"],
+                capsize=4,
+                elinewidth=1.1,
+            )
     ax.set_ylabel(f"Recall@1 over {data.n_probes} paraphrase probes")
     ax.set_title("Paraphrase retrieval exact counts")
     ax.set_ylim(0, 1.16)
-    for bar, count, value in zip(bars, counts, values):
+
+    surrogate_label = f"{surrogate_count}/{surrogate_n}\n({data.surrogate_recall_at_1:.2f})"
+    if not learned_available:
+        learned_label = f"0/0 (n/a)\n({n_failed} failed)" if n_failed > 0 else "0/0 (n/a)"
+    elif n_failed > 0:
+        learned_label = f"{learned_count}/{learned_n} ({learned_value:.2f})\n({n_failed} failed)"
+    else:
+        learned_label = f"{learned_count}/{learned_n}\n({learned_value:.2f})"
+
+    for bar, text_label in zip(bars, [surrogate_label, learned_label]):
         ax.text(
             bar.get_x() + bar.get_width() / 2,
             bar.get_height() + 0.02,
-            f"{count}/{n}\n({value:.2f})",
+            text_label,
             ha="center",
             va="bottom",
             fontsize=9,
         )
     if data.paired_comparison:
+        fallback_delta = (learned_value - data.surrogate_recall_at_1) if learned_available else 0.0
         ax.annotate(
-            f"paired Δ={float(data.paired_comparison.get('delta', values[1] - values[0])):+.2f}; "
+            f"paired Δ={float(data.paired_comparison.get('delta', fallback_delta)):+.2f}; "
             f"exact McNemar p={float(data.paired_comparison.get('p_value', 1.0)):.3f}",
             (0.5, 0.98),
             xycoords="axes fraction",

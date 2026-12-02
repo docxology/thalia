@@ -206,26 +206,74 @@ def dense_rag_answer(session_history: str, query: str, k: int = 3, model: str = 
     return ExtractiveLM().complete(f"### EVIDENCE\n{evidence}\n\n### QUESTION\n{query}")
 
 
-def paraphrase_retrieval_probe(model: str = DEFAULT_EMBED_MODEL) -> dict:  # pragma: no cover - requires a live ollama model
-    """Real surrogate-vs-learned recall@1 measurement on the paraphrase probes."""
+def summarize_paraphrase_rows(
+    rows: list[dict],
+    *,
+    model: str = DEFAULT_EMBED_MODEL,
+    model_metadata: dict | None = None,
+) -> dict:
+    """Summarize per-probe surrogate and learned retrieval outcomes with exact sample accounting."""
     from ..evaluation.statistics import binary_rate, exact_paired_binary
 
+    surrogate_hits = [bool(row["surrogate_hit"]) for row in rows]
+    paired_rows = [row for row in rows if row.get("learned_hit") is not None]
+    learned_hits = [bool(row["learned_hit"]) for row in paired_rows]
+    surrogate_rate_obj = binary_rate(sum(surrogate_hits), len(surrogate_hits)) if surrogate_hits else None
+    learned_rate_obj = binary_rate(sum(learned_hits), len(learned_hits)) if learned_hits else None
+    surrogate_rate = surrogate_rate_obj.to_dict() if surrogate_rate_obj is not None else None
+    learned_rate = learned_rate_obj.to_dict() if learned_rate_obj is not None else None
+    surrogate_ci = (
+        (surrogate_rate_obj.rate, surrogate_rate_obj.low, surrogate_rate_obj.high)
+        if surrogate_rate_obj is not None
+        else None
+    )
+    learned_ci = (
+        (learned_rate_obj.rate, learned_rate_obj.low, learned_rate_obj.high)
+        if learned_rate_obj is not None
+        else None
+    )
+    return {
+        "model": model,
+        "model_metadata": model_metadata if model_metadata is not None else {},
+        "metric": "recall@1",
+        "n_probes": len(rows),
+        "rows": rows,
+        "embedding_document_prefix": DEFAULT_DOCUMENT_PREFIX.strip(),
+        "embedding_query_prefix": DEFAULT_QUERY_PREFIX.strip(),
+        "surrogate_recall_at_1": sum(surrogate_hits) / len(surrogate_hits) if surrogate_hits else 0.0,
+        "learned_recall_at_1": sum(learned_hits) / len(learned_hits) if learned_hits else None,
+        "surrogate_rate": surrogate_rate,
+        "learned_rate": learned_rate,
+        "surrogate_recall_ci": surrogate_ci,
+        "learned_recall_ci": learned_ci,
+        "paired_binary_comparison": exact_paired_binary(
+            [bool(row["learned_hit"]) for row in paired_rows],
+            [bool(row["surrogate_hit"]) for row in paired_rows],
+        ).to_dict()
+        if paired_rows
+        else None,
+        "sample_accounting": {
+            "unit": "paraphrase_probe",
+            "n_requested": len(rows),
+            "n_evaluated": len(paired_rows),
+            "n_failed": len(rows) - len(paired_rows),
+        },
+    }
+
+
+def paraphrase_retrieval_probe(model: str = DEFAULT_EMBED_MODEL) -> dict:  # pragma: no cover - requires a live ollama model
+    """Real surrogate-vs-learned recall@1 measurement on the paraphrase probes."""
     rows: list[dict] = []
-    surrogate_hits: list[bool] = []
-    learned_hits: list[bool] = []
     for index, (query, docs, gold) in enumerate(PARAPHRASE_PROBES, start=1):
         surrogate_top = SemanticIndex(docs).top_k(query, k=1)
         surrogate_hit = bool(surrogate_top and surrogate_top[0][0] == gold)
-        surrogate_hits.append(surrogate_hit)
         try:
             learned_top = LearnedSemanticIndex(docs, model=model).top_k(query, k=1)
-            learned_hit = bool(learned_top and learned_top[0][0] == gold)
+            learned_hit: bool | None = bool(learned_top and learned_top[0][0] == gold)
             error_class = None
         except Exception as exc:
             learned_hit = None
             error_class = type(exc).__name__
-        if learned_hit is not None:
-            learned_hits.append(learned_hit)
         rows.append({
             "probe": index,
             "family": ("schedule", "location", "quantity", "identity", "status", "preference", "technical")[(index - 1) % 7],
@@ -233,30 +281,11 @@ def paraphrase_retrieval_probe(model: str = DEFAULT_EMBED_MODEL) -> dict:  # pra
             "learned_hit": learned_hit,
             "error_class": error_class,
         })
-    paired_rows = [row for row in rows if row["learned_hit"] is not None]
-    return {
-        "model": model,
-        "model_metadata": embed_model_metadata(model=model),
-        "metric": "recall@1",
-        "n_probes": len(PARAPHRASE_PROBES),
-        "rows": rows,
-        "embedding_document_prefix": DEFAULT_DOCUMENT_PREFIX.strip(),
-        "embedding_query_prefix": DEFAULT_QUERY_PREFIX.strip(),
-        "surrogate_recall_at_1": sum(surrogate_hits) / len(surrogate_hits),
-        "learned_recall_at_1": sum(learned_hits) / len(learned_hits) if learned_hits else 0.0,
-        "surrogate_rate": binary_rate(sum(surrogate_hits), len(surrogate_hits)).to_dict(),
-        "learned_rate": binary_rate(sum(learned_hits), len(learned_hits)).to_dict() if learned_hits else None,
-        "paired_binary_comparison": exact_paired_binary(
-            [row["learned_hit"] for row in paired_rows],
-            [row["surrogate_hit"] for row in paired_rows],
-        ).to_dict() if paired_rows else None,
-        "sample_accounting": {
-            "unit": "paraphrase_probe",
-            "n_requested": len(PARAPHRASE_PROBES),
-            "n_evaluated": len(paired_rows),
-            "n_failed": len(PARAPHRASE_PROBES) - len(paired_rows),
-        },
-    }
+    return summarize_paraphrase_rows(
+        rows,
+        model=model,
+        model_metadata=embed_model_metadata(model=model),
+    )
 
 
 __all__ = [
@@ -273,5 +302,6 @@ __all__ = [
     "LearnedSemanticIndex",
     "learned_recall_at_1",
     "dense_rag_answer",
+    "summarize_paraphrase_rows",
     "paraphrase_retrieval_probe",
 ]

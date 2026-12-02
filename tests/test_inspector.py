@@ -70,9 +70,36 @@ class TestInspectorForward:
 
     def test_stopword_only_query_falls_back_to_all_lines(self):
         insp = Inspector()
-        # All query tokens are stop-words -> no grep patterns -> every line kept.
+        # All query tokens are stop-words -> no grep patterns -> every line kept
+        # in original transcript order rather than sorted by stopword overlap.
         pred = insp(session_history=SESSION, query="the is a")
-        assert len(pred["evidence_windows"]) == 3
+        assert [w.source_index for w in pred["evidence_windows"]] == [0, 1, 2]
+
+    def test_stopword_only_query_preserves_transcript_order_under_truncation(self):
+        insp = Inspector(max_windows=1)
+        pred = insp(session_history="Alpha\nthe and of", query="the and of")
+        assert [w.source_index for w in pred["evidence_windows"]] == [0]
+
+    def test_short_token_query_ranks_literal_match_before_truncation(self):
+        insp = Inspector(max_windows=1)
+        pred = insp(session_history="Alpha\nX", query="X")
+        windows = pred["evidence_windows"]
+        assert [w.source_index for w in windows] == [1]
+        assert [w.text for w in windows] == ["X"]
+        assert windows[0].relevance == 1.0
+
+    def test_substring_only_grep_hit_falls_back_to_token_scan(self):
+        insp = Inspector()
+        session = (
+            "User: my therapist recommended rest\n"
+            "User: the access token is bluefish42"
+        )
+        # "api" is in the top-8 grep patterns and matches line 0 as a substring
+        # inside "therapist" (0 token relevance), while "bluefish42" is the 9th
+        # content token and matches line 1.
+        query = "api alpha beta gamma delta epsilon zeta eta bluefish42"
+        pred = insp(session_history=session, query=query)
+        assert [w.source_index for w in pred["evidence_windows"]] == [1]
 
     def test_max_windows_cap(self):
         many = "\n".join(f"line about wifi number {i}" for i in range(40))

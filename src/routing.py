@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import re
+
 from .module import tokenize
 from .signatures import TaskCategory
 
-# Ordered (priority high -> low) keyword rules. Phrases (containing a space) match
-# as substrings; single tokens match a whole token or a token plus a known
-# inflectional suffix (see `_INFLECTIONS`), so "errors"/"scheduled"/"compiler"
-# route while coincidental prefixes ("agora" vs "ago") and mid-word hits
-# ("therapist" vs "api") do not. Unmatched queries fall back to SINGLE_SESSION.
+# Ordered (priority high -> low) keyword rules. Phrases (containing a space)
+# match with word boundaries (and trailing-space rules such as "def " require
+# whitespace after the token); single tokens match a whole token or a token
+# plus a known inflectional suffix (see `_INFLECTIONS`), so "errors"/"scheduled"/
+# "compiler" route while coincidental prefixes ("agora" vs "ago", "default" vs
+# "def ") and mid-word hits ("therapist" vs "api") do not. Unmatched queries
+# fall back to SINGLE_SESSION.
 _CATEGORY_RULES: list[tuple[TaskCategory, tuple[str, ...]]] = [
     (
         TaskCategory.CODE,
@@ -79,6 +83,22 @@ _CATEGORY_RULES: list[tuple[TaskCategory, tuple[str, ...]]] = [
 _INFLECTIONS: frozenset[str] = frozenset({"", "s", "es", "ed", "d", "ing", "r", "ly"})
 
 
+def _compile_phrase_pattern(phrase: str) -> re.Pattern[str]:
+    """Compile a word-boundary regex for a multi-word or trailing-space rule."""
+    if phrase.endswith(" "):
+        return re.compile(rf"\b{re.escape(phrase.strip())}\s+")
+    parts = phrase.split()
+    return re.compile(r"\b" + r"\s+".join(re.escape(part) for part in parts) + r"\b")
+
+
+_PHRASE_PATTERNS: dict[str, re.Pattern[str]] = {
+    kw: _compile_phrase_pattern(kw)
+    for _, keywords in _CATEGORY_RULES
+    for kw in keywords
+    if " " in kw
+}
+
+
 def _token_matches(keyword: str, tokens: set[str]) -> bool:
     """True when some token is ``keyword`` plus an allowed inflectional suffix."""
     return any(tok.startswith(keyword) and tok[len(keyword) :] in _INFLECTIONS for tok in tokens)
@@ -94,8 +114,11 @@ def classify_task(query: str) -> TaskCategory:
     tokens = set(tokenize(query))
     for category, keywords in _CATEGORY_RULES:
         for kw in keywords:
-            if " " in kw or kw.endswith(" "):
-                if kw.strip() in lowered:
+            if " " in kw:
+                pattern = _PHRASE_PATTERNS.get(kw)
+                if pattern is None:
+                    pattern = _compile_phrase_pattern(kw)
+                if pattern.search(lowered):
                     return category
             elif _token_matches(kw, tokens):
                 return category

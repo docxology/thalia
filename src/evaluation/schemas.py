@@ -425,28 +425,82 @@ class OrchestrationBaseline:
         )
 
 
+def _ci_tuple(raw: Any) -> tuple[float, float, float] | None:
+    if not raw:
+        return None
+    return (float(raw[0]), float(raw[1]), float(raw[2]))
+
+
 @dataclass(frozen=True)
 class LearnedRetrievalPayload:
     model: str
     n_probes: int
     surrogate_recall_at_1: float
-    learned_recall_at_1: float
+    learned_recall_at_1: float | None
     surrogate_recall_ci: tuple[float, float, float] | None = None
     learned_recall_ci: tuple[float, float, float] | None = None
     paired_comparison: dict[str, Any] | None = None
+    n_evaluated: int | None = None
+    n_failed: int = 0
+    surrogate_n: int | None = None
+    surrogate_successes: int | None = None
+    learned_successes: int | None = None
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> LearnedRetrievalPayload:
+        n_probes = int(data["n_probes"])
+        surrogate_rate = data.get("surrogate_rate")
+        learned_rate = data.get("learned_rate")
+        accounting = data.get("sample_accounting") or {}
+        raw_learned = data.get("learned_recall_at_1")
+        learned_recall = float(raw_learned) if raw_learned is not None else None
+
+        if isinstance(surrogate_rate, dict) and surrogate_rate.get("trials") is not None:
+            surrogate_n = int(surrogate_rate["trials"])
+        else:
+            surrogate_n = n_probes
+        surrogate_successes = (
+            int(surrogate_rate["successes"])
+            if isinstance(surrogate_rate, dict) and surrogate_rate.get("successes") is not None
+            else None
+        )
+
+        if isinstance(learned_rate, dict) and learned_rate.get("trials") is not None:
+            n_evaluated = int(learned_rate["trials"])
+        elif accounting.get("n_evaluated") is not None:
+            n_evaluated = int(accounting["n_evaluated"])
+        elif learned_recall is None:
+            n_evaluated = 0
+        else:
+            n_evaluated = n_probes
+
+        n_failed = (
+            int(accounting["n_failed"])
+            if accounting.get("n_failed") is not None
+            else max(0, n_probes - n_evaluated)
+        )
+        if isinstance(learned_rate, dict) and learned_rate.get("successes") is not None:
+            learned_successes: int | None = int(learned_rate["successes"])
+        elif n_evaluated == 0:
+            learned_successes = 0
+        else:
+            learned_successes = None
+
         return cls(
             model=str(data["model"]),
-            n_probes=int(data["n_probes"]),
+            n_probes=n_probes,
             surrogate_recall_at_1=float(data["surrogate_recall_at_1"]),
-            learned_recall_at_1=float(data["learned_recall_at_1"]),
-            surrogate_recall_ci=tuple(data["surrogate_recall_ci"]) if data.get("surrogate_recall_ci") else None,
-            learned_recall_ci=tuple(data["learned_recall_ci"]) if data.get("learned_recall_ci") else None,
+            learned_recall_at_1=learned_recall,
+            surrogate_recall_ci=_ci_tuple(data.get("surrogate_recall_ci")),
+            learned_recall_ci=_ci_tuple(data.get("learned_recall_ci")),
             paired_comparison=dict(data["paired_binary_comparison"])
             if data.get("paired_binary_comparison")
             else None,
+            n_evaluated=n_evaluated,
+            n_failed=n_failed,
+            surrogate_n=surrogate_n,
+            surrogate_successes=surrogate_successes,
+            learned_successes=learned_successes,
         )
 
 

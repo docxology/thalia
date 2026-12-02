@@ -12,7 +12,7 @@ evidence windows are eligible for a model call.
 from __future__ import annotations
 
 from ..module import Module, Prediction, tokenize
-from ..retrieval.lexical import extract_key_phrases, grep
+from ..retrieval.lexical import _STOPWORDS, extract_key_phrases, grep
 from ..signatures import EvidenceWindow, InspectorMetadata, InspectorSignature
 
 DEFAULT_MAX_WINDOWS = 15
@@ -170,22 +170,32 @@ class Inspector(Module):
             allowed = self._coarse_block_filter(repl, query_tokens)
             partition_blocks_considered = len(repl.partition(self.partition_size))
 
-        # Lexical anchoring: grep first (RLM pattern). If grep is empty (e.g. only
-        # paraphrase overlap), fall back to ranking every record by token overlap.
-        candidate_indices = repl.grep(patterns)
-        if allowed is not None:
-            candidate_indices = [i for i in candidate_indices if i in allowed]
-        if not candidate_indices:
-            candidate_indices = sorted(allowed) if allowed is not None else list(range(repl.line_count()))
-
+        # Lexical anchoring: grep first (RLM pattern). If grep finds no line with
+        # positive token overlap (e.g. empty grep or only substring-only hits),
+        # fall back to scanning every allowed record by token overlap.
+        lines = repl.lines()
         scored: list[tuple[int, float]] = []
-        for idx in candidate_indices:
-            rel = _relevance(repl.lines()[idx], query_tokens)
-            if rel > 0.0 or patterns == []:
-                scored.append((idx, rel))
-        scored.sort(key=lambda pair: (-pair[1], pair[0]))
+        if patterns:
+            candidate_indices = repl.grep(patterns)
+            if allowed is not None:
+                candidate_indices = [i for i in candidate_indices if i in allowed]
+            for idx in candidate_indices:
+                rel = _relevance(lines[idx], query_tokens)
+                if rel > 0.0:
+                    scored.append((idx, rel))
+            if not scored:
+                fallback_indices = sorted(allowed) if allowed is not None else range(repl.line_count())
+                for idx in fallback_indices:
+                    rel = _relevance(lines[idx], query_tokens)
+                    if rel > 0.0:
+                        scored.append((idx, rel))
+            scored.sort(key=lambda pair: (-pair[1], pair[0]))
+        else:
+            fallback_indices = sorted(allowed) if allowed is not None else range(repl.line_count())
+            scored = [(idx, _relevance(lines[idx], query_tokens)) for idx in fallback_indices]
+            if query_tokens - _STOPWORDS:
+                scored.sort(key=lambda pair: (-pair[1], pair[0]))
         selected = scored[: self.max_windows]
-
         windows = [
             EvidenceWindow(
                 text=repl.window(idx).text,

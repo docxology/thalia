@@ -31,6 +31,10 @@ def test_classify_task(query, expected):
         ("we had a rapid response", TaskCategory.SINGLE_SESSION),
         ("the dragon flew over the wall", TaskCategory.SINGLE_SESSION),
         ("agora is a nice word", TaskCategory.SINGLE_SESSION),
+        ("What is the default setting?", TaskCategory.SINGLE_SESSION),
+        ("Can you define this term?", TaskCategory.SINGLE_SESSION),
+        ("The defs are missing", TaskCategory.SINGLE_SESSION),
+        ("chili likely needs salt", TaskCategory.SINGLE_SESSION),
     ],
 )
 def test_classify_task_no_false_positive(query, expected):
@@ -44,6 +48,8 @@ def test_classify_task_no_false_positive(query, expected):
         ("what errors did the build raise", TaskCategory.CODE),  # error + s
         ("when is the meeting scheduled", TaskCategory.TEMPORAL),  # schedule + d
         ("these are a few of my favorites", TaskCategory.PREFERENCE),  # favorite + s
+        ("Fix def paint(): syntax", TaskCategory.CODE),
+        ("I like dark roast coffee", TaskCategory.PREFERENCE),
     ],
 )
 def test_classify_task_inflection_recall(query, expected):

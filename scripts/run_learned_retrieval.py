@@ -28,6 +28,22 @@ from src.evaluation.accounting import runtime_provenance  # noqa: E402
 from src.evaluation.statistics import wilson_interval  # noqa: E402
 
 
+def _rate_ci(
+    rate_summary: dict | None,
+    recall: float | None,
+    n: int,
+) -> tuple[float, float, float] | None:
+    """Derive a ``(rate, low, high)`` Wilson interval from exact observed trials."""
+    if isinstance(rate_summary, dict):
+        trials = int(rate_summary.get("trials", 0))
+        if trials <= 0:
+            return None
+        return (float(rate_summary["rate"]), float(rate_summary["low"]), float(rate_summary["high"]))
+    if recall is None or n <= 0:
+        return None
+    return wilson_interval(round(recall * n), n)
+
+
 def main(output_path: str | Path | None = None) -> int | str:
     """Record the surrogate-vs-learned recall@1 comparison to an aggregate path."""
     if not embed_model_available():
@@ -40,19 +56,27 @@ def main(output_path: str | Path | None = None) -> int | str:
     result["runtime_provenance"] = runtime_provenance(
         models={"model": result.get("model"), "model_metadata": result.get("model_metadata")}
     )
-    n = result["n_probes"]
-    result["surrogate_recall_ci"] = wilson_interval(round(result["surrogate_recall_at_1"] * n), n)
-    result["learned_recall_ci"] = wilson_interval(round(result["learned_recall_at_1"] * n), n)
-    result.setdefault("sample_accounting", {}).update({
+    n = int(result["n_probes"])
+    accounting = result.setdefault("sample_accounting", {})
+    learned_rate = result.get("learned_rate")
+    surrogate_rate = result.get("surrogate_rate")
+    default_evaluated = int(learned_rate["trials"]) if isinstance(learned_rate, dict) else (0 if result.get("learned_recall_at_1") is None else n)
+    n_evaluated = int(accounting.get("n_evaluated", default_evaluated))
+    n_failed = int(accounting.get("n_failed", max(0, n - n_evaluated)))
+    result["surrogate_recall_ci"] = _rate_ci(surrogate_rate, result.get("surrogate_recall_at_1"), n)
+    result["learned_recall_ci"] = _rate_ci(learned_rate, result.get("learned_recall_at_1"), n_evaluated)
+    accounting.update({
         "unit": "paraphrase_probe",
         "n_requested": n,
-        "n_evaluated": result.get("sample_accounting", {}).get("n_evaluated", n),
-        "n_failed": result.get("sample_accounting", {}).get("n_failed", 0),
+        "n_evaluated": n_evaluated,
+        "n_failed": n_failed,
     })
     out_path = Path(output_path) if output_path is not None else PROJECT_ROOT / "data" / "learned_retrieval.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(result, indent=2, sort_keys=True))
-    print(f"recall@1  surrogate {result['surrogate_recall_at_1']:.3f}  |  learned {result['learned_recall_at_1']:.3f}")
+    learned_val = result.get("learned_recall_at_1")
+    learned_str = f"{learned_val:.3f}" if learned_val is not None else "n/a"
+    print(f"recall@1  surrogate {result['surrogate_recall_at_1']:.3f}  |  learned {learned_str}")
     print(str(out_path))
     return str(out_path)
 

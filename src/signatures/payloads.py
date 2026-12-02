@@ -101,7 +101,14 @@ class EpisodicEntry:
 
 
 class DeliveryMode(str, Enum):
-    """How retrieved evidence is delivered to the Reasoner."""
+    """Budget-fit signal for retrieved evidence.
+
+    ``INLINE`` indicates the selected evidence fits within the configured token
+    budget. ``FILE_BASED`` is a budget-overflow signal recorded in the typed
+    output; the built-in Reasoner still formats selected windows inline, and
+    callers may inspect ``delivery_mode`` to implement external or file-backed
+    delivery.
+    """
 
     INLINE = "inline"
     FILE_BASED = "file_based"
