@@ -232,8 +232,11 @@ class HarnessConfig:
         data = yaml.safe_load(text)
         if not isinstance(data, dict):
             raise ValueError(f"YAML must contain a mapping, got {type(data).__name__}")
-        if "harness" in data and isinstance(data["harness"], dict):
-            data = data["harness"]
+        if "harness" in data:
+            section = data["harness"]
+            if not isinstance(section, dict):
+                raise ValueError(f"YAML 'harness' section must be a mapping, got {type(section).__name__}")
+            data = section
         return cls.from_dict(data)
 
 

@@ -87,17 +87,38 @@ class TestScripts:
         )
         assert rc == 0
 
-    def test_run_query_demo_bare(self):
-        # No args -> deterministic demo. The working-render pipeline runs every
-        # script bare; this must exit 0 rather than fail on the required --query
-        # (the defect that broke Stage 4 and blocked the PDF render).
+    def test_run_query_demo_bare(self, capsys):
+        # Bare invocation prints usage/help and exits 0 without running a harness turn.
         assert _load("run_query").main([]) == 0
+        out = capsys.readouterr().out
+        assert "usage:" in out
+        assert "bluefish42" not in out
+
+    def test_run_query_demo_flag(self, capsys):
+        # Explicit --demo runs the deterministic demo and emits JSON.
+        assert _load("run_query").main(["--demo"]) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert "bluefish42" in payload["answer"]
 
     def test_run_dspy(self):
-        # Real DSPy runtime writes JSON. Must not blow up.
+        # Real DSPy runtime writes JSON offline by default without probing Ollama.
         result = _load("run_dspy").main()
         assert isinstance(result, str)
-        assert Path(result).exists()
+        out_path = Path(result)
+        assert out_path.exists()
+        payload = json.loads(out_path.read_text(encoding="utf-8"))
+        assert payload["neural_backend"] is None
+        assert payload["neural_prediction"] is None
+
+    def test_run_dspy_offline_default_does_not_probe_ollama(self, httpserver):
+        # Even when a live loopback Ollama-like server exists, default main() stays offline.
+        base = httpserver.url_for("").rstrip("/")
+        result = _load("run_dspy").main(api_base=base)
+        assert isinstance(result, str)
+        payload = json.loads(Path(result).read_text(encoding="utf-8"))
+        assert payload["neural_backend"] is None
+        assert payload["neural_prediction"] is None
+        assert httpserver.log == []
 
     def test_run_learned_retrieval(self, tmp_path):
         # Real learned-embedder measurement when a model is live; clean exit-0
@@ -111,9 +132,13 @@ class TestScripts:
             assert result == 0
 
     def test_run_injection_probe(self, tmp_path):
-        # Always writes the deterministic rows (+ neural when a model is live).
-        result = _load("run_injection_probe").main(tmp_path / "injection_eval.json")
+        # Strictly offline smoke test: writes deterministic rows only without probing Ollama.
+        out_file = tmp_path / "injection_eval.json"
+        result = _load("run_injection_probe").main(out_file, live=False)
         assert Path(result).exists()
+        payload = json.loads(out_file.read_text(encoding="utf-8"))
+        assert payload["neural_model"] is None
+        assert payload["neural_rows"] == []
 
     def test_relabel_injection_probe_replays_retained_answers_without_model(self, tmp_path):
         source = SCRIPTS.parent / "data" / "injection_eval.json"

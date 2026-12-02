@@ -52,13 +52,13 @@ class TestOutputToDict:
 
 
 class TestParser:
-    def test_query_required(self):
-        with pytest.raises(SystemExit):
-            build_parser().parse_args([])
+    def test_parses_demo_flag(self):
+        args = build_parser().parse_args(["--demo"])
+        assert args.demo is True and args.query is None
 
     def test_parses_flags(self):
         args = build_parser().parse_args(["--query", "q", "--top-k", "3"])
-        assert args.query == "q" and args.top_k == 3
+        assert args.query == "q" and args.top_k == 3 and args.demo is False
 
 
 class TestResolveConfig:
@@ -106,6 +106,30 @@ class TestMain:
         code = main(["--query", "what is the wifi password", "--session-file", str(path)])
         assert code == 0
         assert "wifi" in capsys.readouterr().out.lower()
+
+    def test_bare_main_prints_help_without_running_demo(self, capsys):
+        code = main([])
+        assert code == 0
+        out = capsys.readouterr().out
+        assert "usage: thalia" in out
+        assert "--query" in out and "--demo" in out
+        assert "bluefish42" not in out
+
+    def test_demo_flag_runs_deterministic_demo(self, capsys):
+        code = main(["--demo"])
+        assert code == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert "bluefish42" in payload["answer"]
+
+    def test_flags_without_query_or_demo_exit_2(self):
+        with pytest.raises(SystemExit) as excinfo:
+            main(["--top-k", "3"])
+        assert excinfo.value.code == 2
+
+    def test_demo_and_query_mutually_exclusive(self):
+        with pytest.raises(SystemExit) as excinfo:
+            main(["--demo", "--query", "what is the wifi password"])
+        assert excinfo.value.code == 2
 
 
 class TestExtendedParserFlags:

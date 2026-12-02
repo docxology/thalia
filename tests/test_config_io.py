@@ -114,6 +114,16 @@ class TestFileLoad:
         with pytest.raises(ValueError, match="must contain a mapping"):
             load_config(path)
 
+    @pytest.mark.parametrize(
+        "yaml_text",
+        ["harness: null\n", "harness: [1, 2]\n", 'harness: "bad"\n'],
+    )
+    def test_invalid_harness_section_raises(self, tmp_path, yaml_text):
+        path = tmp_path / "c.yaml"
+        path.write_text(yaml_text)
+        with pytest.raises(ValueError, match="YAML 'harness' section must be a mapping"):
+            load_config(path)
+
     def test_missing_file_raises(self, tmp_path):
         with pytest.raises(FileNotFoundError):
             load_config(tmp_path / "nope.yaml")

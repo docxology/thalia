@@ -16,6 +16,7 @@ not degrade into an empty answer.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import urllib.error
@@ -94,16 +95,9 @@ class OllamaLM:
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:  # noqa: S310
                 body = json.loads(response.read().decode("utf-8"))
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
             raise OllamaError(f"Ollama request to {self.host} failed: {exc}") from exc
-        if not isinstance(body, dict) or "response" not in body:
-            raise OllamaError("Ollama response missing 'response' field")
-        if body.get("done") is False or body.get("done_reason") == "length":
-            raise OllamaError("Ollama generation did not complete")
-        content = body["response"]
-        if not isinstance(content, str) or not content.strip():
-            raise OllamaError("Ollama response must contain non-empty text")
-        return content.strip()
+        return parse_ollama_generate_response(body)
 
     def is_available(self) -> bool:
         """Best-effort liveness probe of the Ollama server (False on any error)."""
@@ -111,12 +105,29 @@ class OllamaLM:
             request = urllib.request.Request(f"{self.host}/api/tags", method="GET")
             with urllib.request.urlopen(request, timeout=self.timeout) as response:  # noqa: S310
                 return bool(200 <= response.status < 300)
-        except (urllib.error.URLError, OSError):
+        except (urllib.error.URLError, http.client.HTTPException, OSError):
             return False
 
 
 class OllamaError(RuntimeError):
     """Raised when an Ollama request fails or returns a malformed response."""
+
+
+def parse_ollama_generate_response(body: object) -> str:
+    """Validate an Ollama ``/api/generate`` JSON payload and return its text.
+
+    Raises:
+        OllamaError: If ``body`` is not a dict with a complete, non-empty
+            string ``response`` field.
+    """
+    if not isinstance(body, dict) or "response" not in body:
+        raise OllamaError("Ollama response missing 'response' field")
+    if body.get("done") is False or body.get("done_reason") == "length":
+        raise OllamaError("Ollama generation did not complete")
+    content = body["response"]
+    if not isinstance(content, str) or not content.strip():
+        raise OllamaError("Ollama response must contain non-empty text")
+    return content.strip()
 
 
 DEFAULT_OPENROUTER_BASE = "https://openrouter.ai/api/v1"
@@ -193,7 +204,7 @@ class OpenRouterLM:
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:  # noqa: S310
                 body = json.loads(response.read().decode("utf-8"))
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
             raise OpenRouterError(f"OpenRouter request failed: {exc}") from exc
         try:
             choice = body["choices"][0]
@@ -216,6 +227,7 @@ __all__ = [
     "CallableLM",
     "OllamaLM",
     "OllamaError",
+    "parse_ollama_generate_response",
     "OpenRouterLM",
     "OpenRouterError",
     "DEFAULT_OLLAMA_HOST",

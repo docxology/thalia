@@ -9,6 +9,7 @@ import urllib.request
 from typing import Any
 
 from ..compiler.metrics import token_f1
+from ..llm import parse_ollama_generate_response
 from ..module import EVIDENCE_MARKER, QUESTION_MARKER
 
 DEFAULT_OLLAMA_MODEL = "gemma3:4b"
@@ -145,7 +146,8 @@ def ollama_model_available(model: str = DEFAULT_OLLAMA_MODEL, api_base: str = DE
         # long enough to distinguish "installed and loading" from "missing".
         with urllib.request.urlopen(request, timeout=60) as resp:
             body = json.loads(resp.read().decode("utf-8"))
-        return isinstance(body.get("response"), str)
+        parse_ollama_generate_response(body)
+        return True
     except Exception:
         return False
 

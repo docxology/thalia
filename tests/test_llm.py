@@ -1,6 +1,7 @@
 """Tests for the real LM adapters (Zero-Mock; uses a real in-process HTTP server)."""
 
 import json
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, cast
@@ -49,6 +50,45 @@ def ollama_server():
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.fixture
+def truncated_http_server():
+    """Raw loopback TCP server that sends a truncated HTTP body and closes."""
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    port = srv.getsockname()[1]
+    stop = threading.Event()
+
+    def _serve() -> None:
+        srv.settimeout(0.2)
+        while not stop.is_set():
+            try:
+                conn, _ = srv.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            with conn:
+                conn.settimeout(1.0)
+                try:
+                    conn.recv(4096)
+                except OSError:
+                    pass
+                conn.sendall(
+                    b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"res'
+                )
+
+    thread = threading.Thread(target=_serve, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        stop.set()
+        srv.close()
+        thread.join(timeout=2.0)
 
 
 class TestCallableLM:
@@ -119,6 +159,11 @@ class TestOllamaLM:
 
     def test_host_trailing_slash_normalised(self):
         assert OllamaLM(host="http://localhost:11434/").host == "http://localhost:11434"
+
+    def test_truncated_http_body_raises_ollama_error(self, truncated_http_server):
+        lm = OllamaLM(host=truncated_http_server, timeout=5)
+        with pytest.raises(OllamaError, match="failed"):
+            lm.complete("x")
 
 
 class TestOpenRouterLM:
@@ -191,4 +236,9 @@ class TestOpenRouterLM:
         )
         lm = OpenRouterLM(api_key="test-key", api_base=httpserver.url_for(""), timeout=5)
         with pytest.raises(OpenRouterError, match="did not complete"):
+            lm.complete("x")
+
+    def test_truncated_http_body_raises_openrouter_error(self, truncated_http_server):
+        lm = OpenRouterLM(api_key="test-key", api_base=truncated_http_server, timeout=5)
+        with pytest.raises(OpenRouterError, match="failed"):
             lm.complete("x")

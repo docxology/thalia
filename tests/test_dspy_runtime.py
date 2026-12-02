@@ -103,6 +103,35 @@ class TestPureAdapterHelpers:
         assert ollama_model_available(model="gemma3:4b", api_base="http://localhost:1") is False
 
 
+class TestOllamaAvailabilityProbe:
+    def test_valid_generate_response_is_available(self, httpserver):
+        httpserver.expect_request("/api/tags", method="GET").respond_with_json(
+            {"models": [{"name": "gemma3:4b"}]}
+        )
+        httpserver.expect_request("/api/version", method="GET").respond_with_json({"version": "0.6.0"})
+        httpserver.expect_request("/api/generate", method="POST").respond_with_json(
+            {"response": "ok", "done": True}
+        )
+        assert ollama_model_available(model="gemma3:4b", api_base=httpserver.url_for("").rstrip("/")) is True
+
+    @pytest.mark.parametrize(
+        "generate_payload",
+        [
+            {"response": "", "done": True},
+            {"response": "   \n  ", "done": True},
+            {"response": "ok", "done": False},
+            {"response": "ok", "done": True, "done_reason": "length"},
+        ],
+    )
+    def test_invalid_or_incomplete_generate_response_is_unavailable(self, httpserver, generate_payload):
+        httpserver.expect_request("/api/tags", method="GET").respond_with_json(
+            {"models": [{"name": "gemma3:4b"}]}
+        )
+        httpserver.expect_request("/api/version", method="GET").respond_with_json({"version": "0.6.0"})
+        httpserver.expect_request("/api/generate", method="POST").respond_with_json(generate_payload)
+        assert ollama_model_available(model="gemma3:4b", api_base=httpserver.url_for("").rstrip("/")) is False
+
+
 @pytest.mark.skipif(not DSPY_AVAILABLE, reason="requires the optional DSPy extra")
 class TestPersistentCacheBoundary:
     @pytest.mark.parametrize("configurator", ["configure", "configure_ollama", "configure_openrouter"])

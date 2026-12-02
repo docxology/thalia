@@ -55,7 +55,8 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the argument parser for the THALIA query CLI."""
     parser = argparse.ArgumentParser(prog="thalia", description="Run a query against the THALIA auto-harness.")
     parser.add_argument("--version", "-V", action="version", version=f"THALIA v{__version__}", help="Show version and exit.")
-    parser.add_argument("--query", "-q", required=True, help="The question to answer.")
+    parser.add_argument("--query", "-q", default=None, help="The question to answer.")
+    parser.add_argument("--demo", action="store_true", help="Run the deterministic demo query and emit JSON.")
     parser.add_argument("--session-history", default="", help="Inline transcript to inspect.")
     parser.add_argument("--session-file", default=None, help="Path to a transcript file to inspect.")
     parser.add_argument("--config", default=None, help="Path to a harness YAML config.")
@@ -136,10 +137,7 @@ _DEMO_HISTORY = "User: my wifi password is bluefish42"
 def run_demo() -> int:
     """Run the documented demo query deterministically and print its JSON result.
 
-    Invoked when the CLI receives no arguments — the working-render pipeline runs
-    every ``scripts/*.py`` bare, so a required ``--query`` would make this CLI fail
-    Stage 4 (Analysis) and block the PDF render. Running a fixed demo instead makes
-    ``run_query.py`` double as a self-demonstrating, deterministic analysis artifact.
+    Available directly from Python and via ``thalia --demo``.
     """
     result = run_query(_DEMO_QUERY, session_history=_DEMO_HISTORY)
     print(json.dumps(result, indent=2, sort_keys=True))
@@ -149,13 +147,22 @@ def run_demo() -> int:
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point. Returns a process exit code.
 
-    With no arguments (batch/analysis context) this runs :func:`run_demo`; with
-    arguments it behaves exactly as a normal CLI (including ``--query`` required).
+    With no arguments this prints usage/help and returns ``0`` without running a
+    harness turn. Pass ``--demo`` to run :func:`run_demo`, or ``--query`` to run
+    a query turn.
     """
     raw = sys.argv[1:] if argv is None else argv
+    parser = build_parser()
     if not raw:
+        parser.print_help()
+        return 0
+    args = parser.parse_args(raw)
+    if args.demo and args.query is not None:
+        parser.error("--demo cannot be combined with --query")
+    if not args.demo and args.query is None:
+        parser.error("one of --query or --demo is required")
+    if args.demo:
         return run_demo()
-    args = build_parser().parse_args(raw)
 
     history = args.session_history
     if args.session_file:
