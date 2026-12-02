@@ -71,8 +71,11 @@ evidence-grounded, compiler-optimizable pipeline:
 2. **Retriever** (Stage 1) — Ranks evidence through a lexical-first hybrid: a
    BM25/grep lane for precise literal matches, a hashing-embedding semantic lane
    for paraphrase coverage, and weighted Reciprocal Rank Fusion to merge them.
-   Sparse context budgeting picks inline or file-based delivery.
-   *Foundation: Is Grep All You Need?*
+   Sparse context budgeting sets `delivery_mode` to `inline` when selected
+   evidence fits `context_budget_tokens`, or `file_based` (`DeliveryMode.FILE_BASED`)
+   as a typed budget-overflow signal (the built-in Reasoner still formats
+   selected windows inline; downstream callers can branch on `delivery_mode` for
+   external/file-backed delivery). *Foundation: Is Grep All You Need?*
 
 3. **Reasoner** (Stage 2) — Produces a typed answer with auditable citation
    support from ranked evidence. Routes multi-hop/code/knowledge-update tasks
@@ -181,11 +184,18 @@ thalia-benchmark --help
 ```
 
 `thalia` and `thalia-benchmark` require no checkout-relative script path.
+Invoking `thalia` or `scripts/run_query.py` with no arguments prints help and
+exits `0`; pass `--demo` for the built-in deterministic demo.
 The benchmark defaults to `output/data/backend_benchmark.json` under the
 caller's working directory, never the installed package. The offline extractive
 baseline is available without a model SDK; live backends require their declared
 server or credentials and explicit selection. The source-checkout scripts below
-remain thin entry-point bootstraps.
+remain thin entry-point bootstraps. On a fresh checkout, running the full
+`pytest tests/` suite requires generating the deterministic `output/`
+prerequisites below plus pinned Template SDK manuscript injection (matching
+`.github/workflows/ci.yml` and the [quickstart guide](docs/quickstart.md));
+standalone unit tests outside artifact-dependent tests run immediately after
+`uv sync`.
 
 ```bash
 # From the repository root.
@@ -411,12 +421,14 @@ uv run --project . --extra neural python scripts/run_dspy.py
 
 **Real neural LLM (optional).** Point dspy at a live local model and the same path
 runs against real generations — no surrogate. With [Ollama](https://ollama.com)
-serving a small Gemma, `configure_ollama()` wires `dspy.LM` → litellm → Ollama, and
-`run_dspy.py` records its answer (`neural_prediction`) alongside the deterministic one:
+serving a small Gemma, pass `--live` so `run_dspy.py` opts into live local
+inference (`configure_ollama()` wires `dspy.LM` → litellm → Ollama) and records
+its answer (`neural_prediction`) alongside the deterministic one (without
+`--live`, `run_dspy.py` stays offline deterministic):
 
 ```bash
 ollama pull gemma3:4b
-uv run --project . --extra neural python scripts/run_dspy.py
+uv run --project . --extra neural python scripts/run_dspy.py --live
 ```
 
 Direct DSPy smoke programs do not execute the complete `AutoHarness`.

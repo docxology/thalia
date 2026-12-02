@@ -24,6 +24,10 @@ from .provenance import validate_artifact_manifest
 
 THALIA_MANIFEST = "output/reports/thalia_artifact_manifest.json"
 NATIVE_MANIFEST = "output/reports/artifact_manifest.json"
+_BENCHMARK_RECEIPTS = (
+    "output/reports/dashboard_benchmark_input.json",
+    "output/reports/manuscript_benchmark_input.json",
+)
 
 
 def _portable_path(value: object) -> str:
@@ -181,6 +185,35 @@ def assemble_release_artifacts(
                 raise ValueError(f"inventories disagree on byte identity: {path}")
             expected[path] = identity
 
+    receipt_benchmarks: dict[str, str] = {}
+    for receipt_relative in _BENCHMARK_RECEIPTS:
+        if receipt_relative not in selected and receipt_relative not in expected:
+            continue
+        try:
+            receipt_payload = json.loads(_regular_file(root, receipt_relative).read_bytes())
+        except (UnicodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"invalid benchmark input receipt: {receipt_relative}") from exc
+        if not isinstance(receipt_payload, dict):
+            raise ValueError(f"invalid benchmark input receipt: {receipt_relative}")
+        benchmark = receipt_payload.get("benchmark")
+        if not isinstance(benchmark, dict) or benchmark.get("selection") != "staged":
+            continue
+        report_relative = _portable_path(benchmark.get("path"))
+        report_parts = PurePosixPath(report_relative).parts
+        if report_parts[:2] != ("output", "data") or len(report_parts) < 3:
+            raise ValueError(f"staged benchmark report must be under output/data/: {report_relative}")
+        if report_relative not in selected:
+            raise ValueError(f"selected benchmark report missing from allowlist: {report_relative}")
+        digest = benchmark.get("sha256")
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or any(char not in "0123456789abcdef" for char in digest)
+        ):
+            raise ValueError(f"invalid benchmark receipt sha256: {receipt_relative}")
+        if report_relative in receipt_benchmarks and receipt_benchmarks[report_relative] != digest:
+            raise ValueError(f"benchmark receipts disagree on byte identity: {report_relative}")
+        receipt_benchmarks[report_relative] = digest
     inputs = set(selected) | set(expected) | set(manifest_paths)
     if optional_presence["domain_profile.yaml"]:
         inputs.add("domain_profile.yaml")
@@ -189,6 +222,9 @@ def assemble_release_artifacts(
         for path, identity in inventory.items():
             if snapshots[path] != identity:
                 raise ValueError(f"frozen byte identity mismatch: {path}")
+    for path, digest in receipt_benchmarks.items():
+        if snapshots[path][0] != digest:
+            raise ValueError(f"frozen byte identity mismatch: {path}")
     if any(destination == root / path for path in inputs):
         raise ValueError("destination must be outside the selected and required inputs")
 

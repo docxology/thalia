@@ -118,6 +118,41 @@ class TestBibliographyIntegrity:
         with pytest.raises(ValueError, match="missing from bibliography"):
             check_bibliography_integrity(tmp_path, tmp_path / "references.bib")
 
+    def test_online_bibliography_entry_is_recognized_and_validated(self, tmp_path):
+        (tmp_path / "01_intro.md").write_text("See online reference [@web2026].\n")
+        bib = tmp_path / "references.bib"
+        bib.write_text(
+            "@online{web2026,\n"
+            "  author = {Example Author},\n"
+            "  title = {Example Online Resource},\n"
+            "  url = {https://example.org/resource}\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        used, declared = check_bibliography_integrity(tmp_path, bib)
+        assert used == {"web2026"}
+        assert "web2026" in declared
+
+        bib.write_text(
+            "@online{web2026,\n"
+            "  title = {Missing Author},\n"
+            "  url = {https://example.org/resource}\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="missing scholarly metadata"):
+            check_bibliography_integrity(tmp_path, bib)
+
+        bib.write_text(
+            "@online{web2026,\n"
+            "  author = {Example Author},\n"
+            "  title = {Missing Year Or URL}\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="year-or-identifier"):
+            check_bibliography_integrity(tmp_path, bib)
+
 
 class TestManuscriptGates:
     def test_paper_audit_ledger_is_valid(self):
@@ -172,6 +207,26 @@ class TestManuscriptGates:
 
         with pytest.raises(ValueError, match="missing source inputs"):
             validate_integrity_advantage_report(project_root=PROJECT, report_path=report)
+
+    def test_integrity_advantage_report_rejects_modified_dataset_module(self, tmp_path):
+        from src.evaluation.integrity_advantage import build_integrity_advantage_report
+
+        payload = build_integrity_advantage_report(PROJECT)
+        for section in ("source_provenance", "analysis_code"):
+            for entry in payload[section]:
+                relative = entry["path"]
+                destination = tmp_path / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes((PROJECT / relative).read_bytes())
+        report = tmp_path / "data" / "integrity_advantage.json"
+        report.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+        validate_integrity_advantage_report(project_root=tmp_path)
+
+        dataset_copy = tmp_path / "src" / "evaluation" / "dataset.py"
+        dataset_copy.write_bytes(dataset_copy.read_bytes() + b"\n# modified dataset\n")
+        with pytest.raises(ValueError, match="src/evaluation/dataset.py"):
+            validate_integrity_advantage_report(project_root=tmp_path)
 
     def test_claim_ledger_checks_json_field_when_artifacts_exist(self, tmp_path):
         artifact = tmp_path / "metrics.json"

@@ -113,13 +113,15 @@ Stage signatures in [`src/signatures/stages.py`](../src/signatures/stages.py) no
 ## Verification
 
 ```bash
-# From the canonical THALIA checkout
+# From the canonical THALIA checkout (after generating the deterministic
+# output/ prerequisites listed in docs/quickstart.md and .github/workflows/ci.yml)
 cd /path/to/thalia && PYTHONWARNINGS=error::ResourceWarning uv run --project . --extra dev python -m pytest tests/ \
   --cov=src --cov-report=term-missing --cov-report=json:output/reports/coverage.json \
   --junitxml=output/reports/pytest.xml --cov-fail-under=90
 
 # Template-side validation is external and optional; use the standalone command
-# above for this checkout's authoritative code gate.
+# above for this checkout's authoritative code gate. Unit tests outside the
+# artifact-dependent suites run standalone without pre-generating output/.
 ```
 
 `src/provenance.py::write_verification_summary` (called from `src/demo.py::

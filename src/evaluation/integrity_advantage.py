@@ -484,7 +484,12 @@ def build_integrity_advantage_report(project_root: str | Path | None = None) -> 
             [injection_path, learned_path, neural_path, bottleneck_path, compiler_path]
         ),
         "analysis_code": _record_sources(
-            [Path(__file__), Path(__file__).with_name("statistics.py"), Path(__file__).with_name("ablation.py")]
+            [
+                Path(__file__),
+                Path(__file__).with_name("statistics.py"),
+                Path(__file__).with_name("ablation.py"),
+                Path(__file__).with_name("dataset.py"),
+            ]
         ),
         "design_boundaries": {
             "positive_effect_definition": "left condition minus comparator after direction normalization",

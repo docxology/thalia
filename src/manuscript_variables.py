@@ -154,25 +154,29 @@ def _load_generated_eval(path: Path, command: str) -> dict:
     return payload
 
 
-def _backend_benchmark_variables(path: Path) -> dict[str, str]:
+def _backend_benchmark_variables(
+    path: Path | None = None,
+    *,
+    payload: dict | None = None,
+) -> dict[str, str]:
     """Hydrate schema2 evidence only; absence is not a zero measurement."""
-    if not path.exists():
-        return {
-            "BACKEND_BENCHMARK_STATUS": "not recorded",
-            "BACKEND_BENCHMARK_TABLE": "No backend × method benchmark is recorded.",
-            "BACKEND_COMPARISON_TABLE": "No within-model paired method contrasts are recorded.",
-            "BACKEND_SEED_PAIR_TABLE": "No per-seed paired audit is recorded; no benchmark report supplied.",
-            "BACKEND_GROUP_TABLE": "No category or stratum observations are recorded.",
-            "BACKEND_EXPOSURE_TABLE": "No recorded prompt exposure is available.",
-            "BACKEND_BENCHMARK_SCOPE": "No validated method-benchmark artifact was supplied.",
-            "BACKEND_BENCHMARK_PROVENANCE": "Not recorded.",
-        }
+    if payload is None:
+        if path is None or not path.exists():
+            return {
+                "BACKEND_BENCHMARK_STATUS": "not recorded",
+                "BACKEND_BENCHMARK_TABLE": "No backend × method benchmark is recorded.",
+                "BACKEND_COMPARISON_TABLE": "No within-model paired method contrasts are recorded.",
+                "BACKEND_SEED_PAIR_TABLE": "No per-seed paired audit is recorded; no benchmark report supplied.",
+                "BACKEND_GROUP_TABLE": "No category or stratum observations are recorded.",
+                "BACKEND_EXPOSURE_TABLE": "No recorded prompt exposure is available.",
+                "BACKEND_BENCHMARK_SCOPE": "No validated method-benchmark artifact was supplied.",
+                "BACKEND_BENCHMARK_PROVENANCE": "Not recorded.",
+            }
+        payload = json.loads(path.read_text(encoding="utf-8"))
     from .evaluation.backend_benchmark import validate_backend_benchmark
     from .evaluation.benchmark_analysis import summarize_prompt_exposure, summarize_seed_pairs
 
-    payload = json.loads(path.read_text(encoding="utf-8"))
     validate_backend_benchmark(payload)
-
     def cell(value: object) -> str:
         text = html.escape(str(value)).replace("\n", " ").replace("\r", " ")
         return re.sub(r"([\\`*_{}\[\]()!|$~])", r"\\\1", text)
@@ -363,7 +367,11 @@ def _load_quality_plan() -> dict[str, object]:
 
 
 def generate_variables(
-    config: HarnessConfig | None = None, *, backend_benchmark_path: str | Path | None = None,
+    config: HarnessConfig | None = None,
+    *,
+    backend_benchmark_path: str | Path | None = None,
+    backend_benchmark_payload: dict | None = None,
+    include_default_benchmark: bool = True,
 ) -> dict[str, str]:
     """Generate the full ``{{TOKEN}} -> value`` map for the manuscript.
 
@@ -372,8 +380,12 @@ def generate_variables(
             :func:`~src.config.default_config`).
         backend_benchmark_path: Explicit schema2 artifact, including an incomplete
             diagnostic. Missing explicit paths raise; omission uses the optional
-            default report and never selects an incomplete sibling implicitly.
-
+            default report when ``include_default_benchmark`` is True and never
+            selects an incomplete sibling implicitly.
+        backend_benchmark_payload: Pre-validated schema2 benchmark payload.
+        include_default_benchmark: When False and neither path nor payload is
+            supplied, emit explicit ``not recorded`` tokens instead of probing
+            ``output/data/backend_benchmark.json``.
     Returns:
         A dict of string tokens to string values, covering configuration, headline
         evaluation results, the retriever comparison, and the compiled optimum.
@@ -798,11 +810,18 @@ def generate_variables(
         }
     )
 
-    if backend_benchmark_path is not None and not Path(backend_benchmark_path).is_file():
-        raise FileNotFoundError(f"selected backend benchmark is missing: {backend_benchmark_path}")
-    variables.update(_backend_benchmark_variables(
-        _BACKEND_BENCHMARK_PATH if backend_benchmark_path is None else Path(backend_benchmark_path)
-    ))
+    if backend_benchmark_payload is not None and backend_benchmark_path is not None:
+        raise ValueError("pass either backend_benchmark_path or backend_benchmark_payload, not both")
+    if backend_benchmark_payload is not None:
+        variables.update(_backend_benchmark_variables(payload=backend_benchmark_payload))
+    elif backend_benchmark_path is not None:
+        if not Path(backend_benchmark_path).is_file():
+            raise FileNotFoundError(f"selected backend benchmark is missing: {backend_benchmark_path}")
+        variables.update(_backend_benchmark_variables(Path(backend_benchmark_path)))
+    elif include_default_benchmark:
+        variables.update(_backend_benchmark_variables(_BACKEND_BENCHMARK_PATH))
+    else:
+        variables.update(_backend_benchmark_variables(None))
 
     # OpenRouter/Hy3 neural evaluation (cloud backend, tencent/hy3-preview).
     if _OPENROUTER_EVAL_PATH.exists():
@@ -830,17 +849,26 @@ def generate_variables(
 
     # Real surrogate-vs-learned semantic-lane measurement (paraphrase recall@1).
     learned = _load_learned_eval()
+    surrogate_ci = learned.get("surrogate_recall_ci")
+    learned_ci = learned.get("learned_recall_ci")
+    learned_recall = learned.get("learned_recall_at_1")
     variables.update(
         {
             "RESULT_EMBED_MODEL": str(learned["model"]),
             "RESULT_NUM_PROBES": str(learned["n_probes"]),
             "RESULT_SURROGATE_RECALL": _fmt(learned["surrogate_recall_at_1"], 2),
-            "RESULT_LEARNED_RECALL": _fmt(learned["learned_recall_at_1"], 2),
+            "RESULT_LEARNED_RECALL": (
+                "not available" if learned_recall is None else _fmt(learned_recall, 2)
+            ),
             "RESULT_SURROGATE_RECALL_CI": (
-                f"[{_fmt(learned['surrogate_recall_ci'][1], 2)}, {_fmt(learned['surrogate_recall_ci'][2], 2)}]"
+                f"[{_fmt(surrogate_ci[1], 2)}, {_fmt(surrogate_ci[2], 2)}]"
+                if isinstance(surrogate_ci, (list, tuple)) and len(surrogate_ci) == 3
+                else "not available"
             ),
             "RESULT_LEARNED_RECALL_CI": (
-                f"[{_fmt(learned['learned_recall_ci'][1], 2)}, {_fmt(learned['learned_recall_ci'][2], 2)}]"
+                f"[{_fmt(learned_ci[1], 2)}, {_fmt(learned_ci[2], 2)}]"
+                if isinstance(learned_ci, (list, tuple)) and len(learned_ci) == 3
+                else "not available"
             ),
             "RESULT_EMBED_PAIRED_P": _fmt(learned["paired_binary_comparison"]["p_value"], 3),
             "RESULT_EMBED_MODEL_DIGEST": str((learned.get("model_metadata") or {}).get("digest", "pending")),

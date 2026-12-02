@@ -11,6 +11,35 @@ runtime prerequisite.
 ```bash
 uv sync --project . --locked --extra dev
 uv run --project . --extra dev python scripts/00_preflight.py
+```
+
+On a fresh checkout, the full `pytest tests/` suite collects manuscript-variable,
+integrity-advantage, and smoke artifact-validator tests that expect the local
+deterministic prerequisites under `output/` — matching `.github/workflows/ci.yml`:
+
+```bash
+THALIA_ROOT="$PWD"
+THALIA_TEMPLATE_SDK="$(mktemp -d "${TMPDIR:-/tmp}/thalia-template-sdk.XXXXXX")"
+git init "$THALIA_TEMPLATE_SDK"
+git -C "$THALIA_TEMPLATE_SDK" remote add origin https://github.com/docxology/template.git
+git -C "$THALIA_TEMPLATE_SDK" fetch --depth 1 origin 4670c48cc490636455f2eac09ba4396baed9ffd7
+git -C "$THALIA_TEMPLATE_SDK" checkout --detach FETCH_HEAD
+uv sync --project "$THALIA_TEMPLATE_SDK" --python 3.14 --locked
+
+PYTHONWARNINGS=error::ResourceWarning uv run --project . --extra dev python scripts/run_harness_eval.py
+PYTHONWARNINGS=error::ResourceWarning uv run --project . --extra dev python scripts/run_compiler.py
+PYTHONWARNINGS=error::ResourceWarning uv run --project . --extra dev python scripts/run_seed_sensitivity.py
+PYTHONWARNINGS=error::ResourceWarning uv run --project . --extra dev python scripts/run_compiler_generalization.py \
+  --per-category 10 --seeds 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 --gepa-iterations 4
+uv run --project . --extra dev python scripts/analyze_integrity_advantage.py
+uv run --project . --extra dev python scripts/run_pipeline.py
+uv run --project . --extra dev python scripts/generate_figures.py
+# Hydrate output/manuscript/ from inside the pinned Template SDK (Python 3.14)
+# so find_template_root discovers the SDK from Path.cwd():
+(cd "$THALIA_TEMPLATE_SDK" && uv run --locked --python 3.14 python "$THALIA_ROOT/scripts/z_generate_manuscript_variables.py")
+uv run --project . --extra dev python scripts/run_demo.py
+uv run --project . --extra dev python scripts/build_dashboard.py
+
 PYTHONWARNINGS=error::ResourceWarning \
   uv run --project . --extra dev python -m pytest tests/ \
   --cov=src --cov-report=term-missing \
@@ -18,16 +47,25 @@ PYTHONWARNINGS=error::ResourceWarning \
   --junitxml=output/reports/pytest.xml --cov-fail-under=90
 ```
 
+Unit tests outside those artifact-dependent suites (and the
+[offline recall walkthrough](offline_recall.md)) run standalone without
+pre-generating `output/`.
+
 The project Python pin is 3.13. Live neural DSPy tests additionally require
 `THALIA_LIVE_TESTS=1`, an installed DSPy SDK, and the local server/model.
 They do not generate at collection time; optional DSPy classes skip without the
-SDK. Offline HTTP loopback tests do not require a provider key.
+SDK. Offline HTTP loopback tests do not require a provider key. When running
+`scripts/run_dspy.py`, live local Ollama inference is opt-in via `--live`; the
+default invocation runs only the offline deterministic path.
 
-For a small offline smoke check, follow the [recall walkthrough](offline_recall.md).
 For the pinned renderer and exact input order, see the
 [manuscript build guide](manuscript/README.md).
 
 ## Run a query
+
+Invoking `thalia` or `scripts/run_query.py` with no arguments prints usage help
+and exits `0`; pass `--demo` to run the built-in deterministic demo, or supply
+`--query` and `--session-history` directly:
 
 ```bash
 uv run --project . --extra dev python scripts/run_query.py \
@@ -232,22 +270,36 @@ uv run --project . --extra dev python scripts/run_compiler_generalization.py
 
 The operational campaign above is not a model-quality pass: it retains answer
 hashes and automated diagnostics, not answer-level labels. The publication path
-requires two independent expert raters and blinded adjudication. The local-LLM
-runner is an exploratory diagnostic for packet, rubric, and provenance mechanics;
-its labels cannot be promoted. Raw answers and annotation packets stay outside
-the repository under the caller's external quality root.
+requires two independent expert raters and blinded adjudication. Raw answers and
+annotation packets stay outside the repository under the caller's external
+quality root.
 
-Run the exploratory pilot first:
+The pilot supports two distinct modes:
+
+1. **Exploratory local-LLM engineering diagnostic** (default `llm_judge`,
+   non-promotable) — exercises packet, rubric, and provenance mechanics using
+   local Ollama judge models:
 
 ```bash
 uv run --project . --extra neural python \
   scripts/run_quality_campaign.py --phase pilot
 ```
 
-After the engineering pilot has diagnosed packet and rubric mechanics, obtain
-the two independent blinded expert-rater ledgers and expert adjudication. Analyze
-the pilot, review the rubric, and freeze the protocol with the pilot report digest.
-The threshold values are deliberately chosen only after that review:
+2. **Publication-track expert-human pilot** (`--evaluation-mode expert_human`) —
+   writes `pilot/protocol.json`, raw observations, and
+   `annotation_template.jsonl` without requiring Ollama judge models:
+
+```bash
+uv run --project . --extra neural python \
+  scripts/run_quality_campaign.py --phase pilot --evaluation-mode expert_human
+```
+
+For the publication track, collect the two independent blinded expert-rater
+ledgers and expert adjudication against `annotation_template.jsonl`, analyze the
+pilot with `pilot/protocol.json` and those expert-human annotations/adjudications,
+review the rubric, and freeze the protocol using that same `pilot/protocol.json`
+and pilot report digest before running the confirmatory phase (thresholds are
+deliberately chosen only after pilot review):
 
 ```bash
 uv run --project . --extra dev python scripts/analyze_quality.py --help

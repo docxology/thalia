@@ -1,6 +1,7 @@
 """Tests for distinct current-release and historical-archive identities."""
 
 import json
+import re
 import tomllib
 from datetime import date
 from pathlib import Path
@@ -68,3 +69,57 @@ def test_mit_metadata_is_consistent_across_package_and_archive_files() -> None:
     assert zenodo["license"] == "MIT"
     assert zenodo["upload_type"] == "software"
     assert zenodo["creators"]
+
+
+def test_longmemeval_script_pins_immutable_commit_and_sha256() -> None:
+    script = (PROJECT_ROOT / "scripts" / "get_longmemeval.sh").read_text(encoding="utf-8")
+
+    assert "/resolve/main/" not in script
+    assert re.search(
+        r"https://huggingface\.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/[0-9a-f]{40}/longmemeval_s_cleaned\.json",
+        script,
+    )
+    assert "277383467" in script
+    assert "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442" in script
+    assert "sha256" in script.lower()
+
+
+def test_ci_workflow_pins_all_actions_to_full_commit_shas() -> None:
+    workflow = yaml.safe_load(
+        (PROJECT_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    )
+    pin_re = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+    uses_refs: list[str] = []
+    for job in workflow["jobs"].values():
+        for step in job.get("steps", []):
+            if "uses" in step:
+                uses_refs.append(str(step["uses"]))
+
+    assert uses_refs, "expected at least one uses: step in .github/workflows/ci.yml"
+    unpinned = [ref for ref in uses_refs if not pin_re.match(ref)]
+    assert unpinned == [], f"unpinned GitHub Actions references: {unpinned}"
+
+
+def test_longmemeval_script_cleans_up_invalid_partial_downloads() -> None:
+    script = (PROJECT_ROOT / "scripts" / "get_longmemeval.sh").read_text(encoding="utf-8")
+
+    assert 'PARTIAL="$DIR/longmemeval_s.${COMMIT_SHA:0:12}.json.partial"' in script
+    assert re.search(
+        r'if\s+!\s+validate_file\s+"\$PARTIAL";\s*then\b[\s\S]*?rm\s+-f\s+"\$PARTIAL"[\s\S]*?exit\s+1',
+        script,
+    )
+
+
+def test_ci_whitespace_check_does_not_mask_exit_status() -> None:
+    workflow = yaml.safe_load(
+        (PROJECT_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    )
+    steps = workflow["jobs"]["tests"]["steps"]
+    whitespace_steps = [
+        step for step in steps if step.get("name") == "Check tracked-file whitespace"
+    ]
+    assert len(whitespace_steps) == 1
+    run_block = str(whitespace_steps[0]["run"])
+
+    assert "|| git diff --check" not in run_block
+    assert "git diff --check" in run_block

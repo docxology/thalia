@@ -30,7 +30,7 @@ from src.manuscript_integrity import (  # noqa: E402
 from src.formalism_traceability import write_traceability_report  # noqa: E402
 from src.manuscript_variables import generate_variables  # noqa: E402
 from src.provenance import write_artifact_manifest  # noqa: E402
-from src.publication_inputs import write_benchmark_input_receipt  # noqa: E402
+from src.publication_inputs import load_benchmark_input, write_benchmark_input_receipt  # noqa: E402
 
 
 def main(argv: Sequence[str] = ()) -> Path:
@@ -52,7 +52,13 @@ def main(argv: Sequence[str] = ()) -> Path:
     if benchmark_path is None:
         default_report = output_dir / "backend_benchmark.json"
         benchmark_path = default_report if default_report.exists() else None
-    variables = generate_variables(backend_benchmark_path=benchmark_path)
+    benchmark_snapshot = load_benchmark_input(benchmark_path, project_root=PROJECT_ROOT)
+    variables = generate_variables(
+        backend_benchmark_payload=(
+            None if benchmark_snapshot.selection == "not-recorded" else benchmark_snapshot.payload
+        ),
+        include_default_benchmark=False,
+    )
     validate_claim_ledger(load_claim_ledger(), project_root=PROJECT_ROOT)
     used, missing = verify_token_coverage(variables, manuscript_dir)
     if missing:
@@ -77,7 +83,7 @@ def main(argv: Sequence[str] = ()) -> Path:
     output_path = output_dir / "manuscript_variables.json"
     output_path.write_text(json.dumps(variables, indent=2, sort_keys=True))
     receipt_path = write_benchmark_input_receipt(
-        "manuscript", benchmark_path, project_root=PROJECT_ROOT,
+        "manuscript", benchmark_snapshot, project_root=PROJECT_ROOT,
     )
     write_paper_audit_json(PROJECT_ROOT / "output" / "reports" / "paper_audit.json")
     # Source-only generation must work in a clean checkout.  The release

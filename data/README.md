@@ -75,7 +75,7 @@ campaigns never replace the committed aggregates.
 `src/evaluation/quality.py`, `src/evaluation/quality_runner.py`, and
 `src/evaluation/llm_judge.py` implement the separate quality-v3 schema and
 external raw-output lane. The protocol in
-`experiment_plan.yaml:model_quality` reserves a deterministic stratified pilot,
+`thalia_overlay.yaml:model_quality` reserves a deterministic stratified pilot,
 freezes the rubric and thresholds only after pilot review, and evaluates the
 held-out confirmatory questions across Gemma/Hermes harness, full-context, and
 oracle-evidence conditions. The publication mode uses two independently blinded

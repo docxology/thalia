@@ -144,6 +144,19 @@ class TestGenerateVariables:
         with pytest.raises(FileNotFoundError):
             mv.generate_variables()
 
+    def test_missing_learned_recall_ci_renders_not_available(self, monkeypatch, tmp_path):
+        import src.manuscript_variables as mv
+
+        learned = json.loads(mv._LEARNED_EVAL_PATH.read_text(encoding="utf-8"))
+        learned["learned_recall_ci"] = None
+        learned["learned_recall_at_1"] = None
+        path = tmp_path / "learned_partial.json"
+        path.write_text(json.dumps(learned), encoding="utf-8")
+        monkeypatch.setattr(mv, "_LEARNED_EVAL_PATH", path)
+        variables = mv.generate_variables()
+        assert variables["RESULT_LEARNED_RECALL"] == "not available"
+        assert variables["RESULT_LEARNED_RECALL_CI"] == "not available"
+
 
 def _failed_completion(prompt):
     raise RuntimeError("real callable failure")
@@ -171,6 +184,33 @@ class TestBackendMethodVariables:
     def test_selected_path_must_exist(self, tmp_path):
         with pytest.raises(FileNotFoundError):
             generate_variables(backend_benchmark_path=tmp_path / "missing.json")
+
+    def test_backend_benchmark_payload_binds_directly_and_rejects_dual_args(self, tmp_path, method_report):
+        variables = generate_variables(backend_benchmark_payload=method_report)
+        assert variables["BACKEND_BENCHMARK_STATUS"] == "complete"
+        assert "ExtractiveLM &lt;model&gt;" in variables["BACKEND_BENCHMARK_TABLE"]
+        with pytest.raises(ValueError, match="either backend_benchmark_path or backend_benchmark_payload"):
+            generate_variables(
+                backend_benchmark_path=tmp_path / "unused.json",
+                backend_benchmark_payload=method_report,
+            )
+
+    def test_include_default_benchmark_false_ignores_existing_default_file(
+        self, tmp_path, monkeypatch, method_report
+    ):
+        import src.manuscript_variables as mv
+
+        default_report = tmp_path / "backend_benchmark.json"
+        default_report.write_text(json.dumps(method_report), encoding="utf-8")
+        monkeypatch.setattr(mv, "_BACKEND_BENCHMARK_PATH", default_report)
+
+        with_default = mv.generate_variables()
+        assert with_default["BACKEND_BENCHMARK_STATUS"] == "complete"
+
+        without_default = mv.generate_variables(include_default_benchmark=False)
+        assert without_default["BACKEND_BENCHMARK_STATUS"] == "not recorded"
+        assert without_default["BACKEND_BENCHMARK_TABLE"] == "No backend × method benchmark is recorded."
+        assert without_default["BACKEND_BENCHMARK_PROVENANCE"] == "Not recorded."
 
 
     @pytest.mark.parametrize("change", ["schema1", "summary", "method", "comparison", "group", "source"])

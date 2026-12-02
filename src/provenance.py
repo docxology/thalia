@@ -17,6 +17,7 @@ from pathlib import PurePosixPath
 from typing import Iterable
 
 from .figures.manifest import FIGURE_CAPTIONS, FIGURE_LABELS
+from .publication_inputs import validate_publication_inputs
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 OUTPUT_ROOT = PROJECT_ROOT / "output"
@@ -157,17 +158,29 @@ def _refresh_observed_verification(payload: dict[str, object], reports_dir: Path
 
     manifest_path = reports_dir / "thalia_artifact_manifest.json"
     if manifest_path.is_file():
+        project_root = reports_dir.parent.parent
         artifact_report = validate_artifact_manifest(
-            reports_dir.parent.parent,
+            project_root,
             manifest_path=manifest_path,
         )
+        receipt_paths = (
+            reports_dir / "dashboard_benchmark_input.json",
+            reports_dir / "manuscript_benchmark_input.json",
+        )
+        receipts_present = any(path.exists() or path.is_symlink() for path in receipt_paths)
+        publication_issues = (
+            validate_publication_inputs(project_root) if receipts_present else ()
+        )
+        combined_issues = [*artifact_report.issues, *publication_issues]
+        ok = artifact_report.ok and not publication_issues
         command_results["artifact_pipeline"] = {
             "checked": artifact_report.checked,
             "required": artifact_report.required,
-            "issues": list(artifact_report.issues),
-            "status": "pass" if artifact_report.ok else "fail",
+            "issues": combined_issues,
+            "scope": "manifest_and_publication_inputs" if receipts_present else "manifest_only",
+            "full_validator_status": "not_run",
+            "status": "pass" if ok else "fail",
         }
-
     if (
         manifest_path.is_file() and not reports_present
         and not isinstance(command_results.get("tests"), dict)
@@ -447,6 +460,38 @@ def _stable_artifacts(project_root: Path) -> list[Path]:
     ):
         if path.exists():
             candidates.append(path)
+    for receipt_name in ("dashboard_benchmark_input.json", "manuscript_benchmark_input.json"):
+        receipt_path = output / "reports" / receipt_name
+        if not receipt_path.is_file() or receipt_path.is_symlink():
+            continue
+        try:
+            receipt_payload = json.loads(receipt_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            continue
+        benchmark = receipt_payload.get("benchmark") if isinstance(receipt_payload, dict) else None
+        if not isinstance(benchmark, dict) or benchmark.get("selection") != "staged":
+            continue
+        relative = benchmark.get("path")
+        if not isinstance(relative, str) or not relative or "\\" in relative or ":" in relative:
+            continue
+        normalized = PurePosixPath(relative)
+        if (
+            normalized.is_absolute()
+            or ".." in normalized.parts
+            or normalized.as_posix() != relative
+            or normalized.parts[:2] != ("output", "data")
+            or len(normalized.parts) < 3
+        ):
+            continue
+        current = project_root
+        safe = True
+        for part in normalized.parts:
+            current /= part
+            if current.is_symlink():
+                safe = False
+                break
+        if safe and current.is_file() and not current.is_symlink():
+            candidates.append(current)
     return sorted(
         {
             path

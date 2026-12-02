@@ -39,9 +39,12 @@ hand-edit generated tokens, figures, dashboards, or reports as a substitute
 for fixing their producer.
 
 CI also installs the built wheel into a fresh environment outside the checkout,
-without DSPy, and executes both installed commands: `thalia-benchmark` produces
-six offline extractive observations with validated accounting, and `thalia`
-answers a supplied query with citations. It exercises the benchmark and query
+without DSPy, and executes both installed commands: `thalia-benchmark` runs
+`--per-category 1 --seed 7 --seed 9` across four methods (`full_context`,
+`harness`, `lexical_only`, `adaptive`) to produce 12 examples and 48 matched
+offline extractive method observations with validated accounting and paired
+contrasts, and `thalia` answers a supplied query with citations. It exercises
+the benchmark and query
 Python APIs from that installed environment as well; import-only or wheel-name
 checks are not a substitute.
 

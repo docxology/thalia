@@ -14,7 +14,11 @@ from src.evaluation.backend_benchmark import (
     validate_backend_benchmark,
 )
 from src.llm import CallableLM
-from src.publication_inputs import validate_publication_inputs, write_benchmark_input_receipt
+from src.publication_inputs import (
+    load_benchmark_input,
+    validate_publication_inputs,
+    write_benchmark_input_receipt,
+)
 
 
 @pytest.fixture
@@ -264,3 +268,31 @@ def test_writer_refuses_unstaged_internal_and_symlinked_selected_inputs(root, re
         write_benchmark_input_receipt("dashboard", selected, project_root=root)
     with pytest.raises(ValueError, match="unsafe"):
         write_benchmark_input_receipt("dashboard", root / "output/data/../data/selected.json", project_root=root)
+
+
+def test_snapshot_bound_receipt_records_parsed_bytes_even_if_file_replaced(root, report):
+    selected = _stage(root, report, "selected.json")
+    original_bytes = selected.read_bytes()
+    snap = load_benchmark_input(selected, project_root=root)
+
+    replacement = run_backend_benchmark(
+        [], methods=build_benchmark_methods(("full_context",)),
+        per_category=1, limit=2, seeds=(1,), n_boot=3,
+    )
+    assert replacement["report_fingerprint"] != report["report_fingerprint"]
+    selected.write_text(json.dumps(replacement, indent=2, sort_keys=True) + "\n")
+    assert selected.read_bytes() != original_bytes
+
+    dash_receipt = write_benchmark_input_receipt("dashboard", snapshot=snap, project_root=root)
+    ms_receipt = write_benchmark_input_receipt("manuscript", snap, project_root=root)
+    for receipt_path in (dash_receipt, ms_receipt):
+        benchmark = json.loads(receipt_path.read_text())["benchmark"]
+        assert benchmark["sha256"] == hashlib.sha256(original_bytes).hexdigest()
+        assert benchmark["report_fingerprint"] == report["report_fingerprint"]
+        assert benchmark["report_fingerprint"] != replacement["report_fingerprint"]
+
+    issues = validate_publication_inputs(root)
+    assert any("benchmark receipt mismatch" in issue for issue in issues)
+
+    with pytest.raises(ValueError, match="either report_path or snapshot"):
+        write_benchmark_input_receipt("dashboard", selected, snapshot=snap, project_root=root)
