@@ -64,3 +64,17 @@ class TestRecall:
         memory_windows = [w for w in windows if w.source_index <= -10_000]
         assert len(memory_windows) == 2
         store.close()
+
+    def test_no_source_index_collisions_across_episodes_and_memory(self):
+        """Episodes (including negative and large turn_ids) and MEMORY.md lines never collide."""
+        store = EpisodicStore()
+        store.append(EpisodicEntry(9999, "shared keyword high", "high answer"))
+        store.append(EpisodicEntry(-1, "shared keyword neg", "neg answer"))
+        memory = "# MEMORY\n- shared keyword line one\n- shared keyword line two"
+
+        windows = recall_evidence(store, memory, "shared keyword", limit=5)
+        assert len(windows) == 4
+        indices = [w.source_index for w in windows]
+        assert all(idx < 0 for idx in indices)
+        assert len(set(indices)) == len(indices)
+        store.close()

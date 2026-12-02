@@ -15,6 +15,7 @@ accumulated transcript, retrieves and reasons, and records the turn.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from .config import HarnessConfig
@@ -22,6 +23,18 @@ from .harness import AutoHarness
 from .memory.episodic_store import EpisodicStore
 from .module import LMClient
 from .signatures import HarnessOutput, MemorySnapshot
+
+
+def _paths_alias_same_file(db_path: str, memory_path: Path) -> bool:
+    """Return True if ``db_path`` and ``memory_path`` resolve to the same file."""
+    db_file = Path(db_path)
+    if db_file.exists() and memory_path.exists():
+        try:
+            if os.path.samefile(db_file, memory_path):
+                return True
+        except OSError:
+            pass
+    return db_file.resolve() == memory_path.resolve()
 
 
 class Session:
@@ -44,6 +57,10 @@ class Session:
     ) -> None:
         self.db_path = db_path
         self.memory_path = Path(memory_path) if memory_path else None
+        if db_path != ":memory:" and self.memory_path is not None and _paths_alias_same_file(db_path, self.memory_path):
+            raise ValueError(
+                f"db_path and memory_path must not refer to the same file: {db_path!r} and {str(self.memory_path)!r}"
+            )
         memory_md = self.memory_path.read_text() if self.memory_path and self.memory_path.exists() else ""
 
         store = EpisodicStore(db_path)
@@ -52,7 +69,7 @@ class Session:
             lm=lm,
             episodic_store=store,
             memory_snapshot=MemorySnapshot(memory_md=memory_md),
-            start_turn=store.max_turn_id() + 1,
+            start_turn=max(0, store.max_turn_id() + 1),
         )
 
         # Reconstruct the running transcript from any persisted episodes so the
@@ -130,7 +147,7 @@ class Session:
             lm=self.harness.reasoner.lm,
             episodic_store=store,
             memory_snapshot=MemorySnapshot(memory_md=memory_md),
-            start_turn=store.max_turn_id() + 1,
+            start_turn=max(0, store.max_turn_id() + 1),
         )
         for episode in store.all():
             self._transcript.append(f"User: {episode.query}")
