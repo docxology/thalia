@@ -67,6 +67,7 @@ def main(
     model: str = DEFAULT_OLLAMA_MODEL,
     *,
     relabel_recorded_answers: bool = False,
+    live: bool | None = None,
 ) -> int | str:
     """Record the injection comparison, optionally into an isolated output path.
 
@@ -74,11 +75,13 @@ def main(
     This keeps optional-service skips from replacing a previously recorded neural
     measurement with a partial deterministic-only result. Tests and exploratory
     runs can pass ``output_path`` to write an isolated aggregate in any state.
+    Pass ``live=False`` to skip probing/calling Ollama and record only the
+    deterministic rows.
     """
     out_path = Path(output_path) if output_path is not None else PROJECT_ROOT / "data" / "injection_eval.json"
     if relabel_recorded_answers:
         return _relabel_retained_answers(out_path)
-    neural_available = ollama_model_available(model)
+    neural_available = False if live is False else ollama_model_available(model)
     if not neural_available and output_path is None:
         print(
             "[skip] Ollama model unavailable; leaving the existing tracked "
@@ -144,10 +147,17 @@ if __name__ == "__main__":
         action="store_true",
         help="reclassify retained neural answers without invoking Ollama",
     )
+    parser.add_argument(
+        "--live",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="probe and invoke Ollama for neural rows (use --no-live to force offline)",
+    )
     args = parser.parse_args()
     out = main(
         args.output_path,
         args.model,
         relabel_recorded_answers=args.relabel_recorded_answers,
+        live=args.live,
     )
     sys.exit(0 if isinstance(out, str) or out == 0 else 1)

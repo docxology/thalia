@@ -19,9 +19,10 @@ for _path in (PROJECT_ROOT, PROJECT_ROOT / "src", PROJECT_ROOT.parent.parent):
         sys.path.insert(0, text)
 
 
-def main() -> int | str:
+def main(live: bool = False, *, api_base: str | None = None) -> int | str:
     """Run the real DSPy prediction + optimization and write the result JSON."""
     from src.dspy_runtime import (
+        DEFAULT_OLLAMA_BASE,
         DEFAULT_OLLAMA_MODEL,
         build_dataset,
         build_program,
@@ -62,23 +63,26 @@ def main() -> int | str:
         "neural_prediction": None,
     }
 
-    # Real neural path when a live Ollama model is present: dspy -> litellm ->
-    # ollama -> a real Gemma model. No mock; a genuine local LLM generation.
-    if ollama_model_available():
-        configure_ollama()
-        result["neural_backend"] = f"ollama:{DEFAULT_OLLAMA_MODEL} (real neural LLM via dspy->litellm->ollama)"
-        result["neural_prediction"] = build_program()(context=_CTX, question=_Q).answer
-        # Record that the model was confirmed present in the Ollama tag listing.
-        import urllib.request
-        try:
-            with urllib.request.urlopen("http://localhost:11434/api/tags", timeout=3) as resp:
-                import json as _json
-                tags = _json.load(resp)
-                result["neural_model_in_tags"] = model_in_tags(tags, DEFAULT_OLLAMA_MODEL)
-        except Exception:
-            result["neural_model_in_tags"] = None
-        configure()  # restore the deterministic global LM
+    # Real neural path only when explicitly opted in via live=True / --live and
+    # a live Ollama model is present: dspy -> litellm -> ollama -> Gemma.
+    if live:
+        base = (api_base or DEFAULT_OLLAMA_BASE).rstrip("/")
+        if ollama_model_available(api_base=base):
+            configure_ollama(api_base=base)
+            result["neural_backend"] = f"ollama:{DEFAULT_OLLAMA_MODEL} (real neural LLM via dspy->litellm->ollama)"
+            result["neural_prediction"] = build_program()(context=_CTX, question=_Q).answer
+            # Record that the model was confirmed present in the Ollama tag listing.
+            import urllib.request
 
+            try:
+                with urllib.request.urlopen(f"{base}/api/tags", timeout=3) as resp:
+                    import json as _json
+
+                    tags = _json.load(resp)
+                    result["neural_model_in_tags"] = model_in_tags(tags, DEFAULT_OLLAMA_MODEL)
+            except Exception:
+                result["neural_model_in_tags"] = None
+            configure()  # restore the deterministic global LM
     out_dir = PROJECT_ROOT / "output" / "data"
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / "dspy_result.json"
@@ -88,5 +92,14 @@ def main() -> int | str:
 
 
 if __name__ == "__main__":
-    result = main()
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Run the real DSPy prediction and optimization demo.")
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Also probe and run the live local Ollama neural path.",
+    )
+    args = parser.parse_args()
+    result = main(live=args.live)
     sys.exit(0 if isinstance(result, str) or result == 0 else 1)
