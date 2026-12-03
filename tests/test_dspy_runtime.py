@@ -168,6 +168,53 @@ class TestPersistentCacheBoundary:
 
 
 @pytest.mark.skipif(not DSPY_AVAILABLE, reason="requires the optional DSPy extra")
+class TestLiteLLMProviderTransport:
+    @pytest.fixture
+    def loopback_server(self):
+        from pytest_httpserver import HTTPServer
+
+        # LiteLLM may fetch Ollama model metadata in a background thread.
+        with HTTPServer(host="127.0.0.1", port=0) as server:
+            yield server
+
+    @pytest.mark.parametrize("provider", ["ollama", "openrouter"])
+    def test_completion_uses_configured_loopback_endpoint(self, loopback_server, provider):
+        import dspy
+
+        from src.dspy_runtime import runtime
+
+        previous_cache, previous_lm, previous_adapter = dspy.cache, dspy.settings.lm, dspy.settings.adapter
+        prompt = "What is the delivery window?"
+        answer = "The delivery window is Thursday."
+        message = {"role": "assistant", "content": answer}
+        base = loopback_server.url_for("").rstrip("/")
+        try:
+            if provider == "ollama":
+                loopback_server.expect_request("/api/show", method="POST").respond_with_json({
+                    "details": {"family": "gemma"}, "model_info": {"gemma.context_length": 4096},
+                })
+                loopback_server.expect_oneshot_request("/api/chat", method="POST").respond_with_json({
+                    "model": "fixture", "created_at": "2026-12-03T09:49:47Z", "message": message,
+                    "done": True, "done_reason": "stop", "prompt_eval_count": 12, "eval_count": 7,
+                })
+                backend = runtime.configure_ollama(model="fixture", api_base=base)
+            else:
+                loopback_server.expect_oneshot_request("/api/v1/chat/completions", method="POST").respond_with_json({
+                    "id": "fixture", "object": "chat.completion", "created": 1796291387,
+                    "model": "vendor/fixture", "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 7, "total_tokens": 19},
+                })
+                backend = runtime.configure_openrouter(
+                    model="openrouter/vendor/fixture", api_base=base + "/api/v1", api_key="loopback-noncredential",
+                )
+            assert backend(prompt=prompt) == [answer]
+            loopback_server.check_assertions()
+        finally:
+            dspy.cache = previous_cache
+            dspy.configure(lm=previous_lm, adapter=previous_adapter)
+
+
+@pytest.mark.skipif(not DSPY_AVAILABLE, reason="requires the optional DSPy extra")
 class TestLiveEvaluationAccounting:
     def test_balanced_subset_is_capacity_aware_and_deterministic(self):
         from collections import Counter
