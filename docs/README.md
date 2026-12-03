@@ -14,6 +14,7 @@ Agent- and reader-facing documentation hub. Start with [`quickstart.md`](quickst
 | [`testing_philosophy.md`](testing_philosophy.md) | Zero-Mock policy, invariants, golden regression |
 | [`glossary.md`](glossary.md) | Terms used across code and manuscript |
 | [`provenance_p0.md`](provenance_p0.md) | Frozen, adjudicated provenance-confirmation protocol and promotion boundary |
+| [Release notes](releases/README.md) | Version history and verification for tagged downloads |
 | [`release_artifacts.md`](release_artifacts.md) | Exact staged inputs, consumer receipts, frozen archive assembly and download checks |
 | [`release_readiness.md`](release_readiness.md) | Current version identity, publication gates and scientific non-promotion boundaries |
 
