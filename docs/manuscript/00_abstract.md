@@ -1,3 +1,11 @@
+---
+pdfstandard:
+  version: "2.0"
+  standards: [UA-2]
+  tagging: true
+hyperrefoptions: [pdfdisplaydoctitle=true]
+---
+
 # Abstract {#sec:abstract}
 
 <style>
