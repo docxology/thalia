@@ -6,12 +6,12 @@ between implemented diagnostics and promoted scientific claims.
 
 ## Development setup
 
-Use Python 3.11–3.14 and `uv`. Python 3.13 is the checkout default and the
-recommended development runtime. Python 3.15 is not qualified for the optional
-development environment because its PyO3-based dependencies cannot build there.
+Use Python 3.11–3.14 and `uv`. Python 3.14 is the checkout default and the
+recommended development runtime. The current development lock includes
+dependencies whose Python support ends at 3.14.
 
 ```bash
-export UV_PYTHON=3.13
+export UV_PYTHON=3.14
 uv sync --project . --locked --extra dev
 ```
 

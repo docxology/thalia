@@ -237,12 +237,11 @@ report its optional-directory output-structure check as a non-fatal warning.
 The local PDF, manuscript, figure, token, and artifact checks remain the
 authoritative THALIA gates.
 
-The sibling environment must already satisfy its own runtime prerequisites.
-THALIA's tested development pin is Python 3.13, while current template hydration
-admission requires Python 3.14 or newer. The recipe first hydrates and validates
-the manuscript in THALIA, then uses the provisioned template environment without
-resynchronizing it. Render-only mode is valid only after exact injection passes;
-any manuscript/evidence change requires hydration and validation again.
+THALIA's checkout defaults to Python 3.14. The pinned Template SDK uses Python
+3.14 in its own locked environment. The recipe first hydrates and validates the
+THALIA manuscript, then renders it using the provisioned template environment.
+Render-only mode requires exact injection. Repeat hydration and validation after
+changing the manuscript or its evidence.
 
 ## The five stages
 

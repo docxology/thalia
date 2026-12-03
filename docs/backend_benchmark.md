@@ -424,8 +424,9 @@ gitignored.
   visually checked benchmark and typed-signature pages. These facts do not
   establish independent PDF/UA certification.
 
-The provisioned template runtime is separate from THALIA's Python 3.13 dev
-environment. Fresh hydration and exact validation precede render-only mode:
+The historical run used a Python 3.13 THALIA environment and a separately
+provisioned template runtime. Hydrate and validate the current inputs before
+using render-only mode.
 
 ```bash
 uv run --project . --extra dev python scripts/z_generate_manuscript_variables.py
