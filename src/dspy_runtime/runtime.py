@@ -95,6 +95,22 @@ def _configure_backend(lm: Any) -> Any:
     return lm
 
 
+def _configure_litellm(
+    *, model: str, api_base: str, api_key: str, temperature: float, max_tokens: int,
+) -> Any:
+    # DSPy 3.5 defaults to its native engine. Earlier releases already use LiteLLM.
+    engine_options = {"engine": "litellm"} if _CANONICAL_LM else {}
+    lm = _dspy.LM(
+        model=model,
+        api_base=api_base,
+        api_key=api_key,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        **engine_options,
+    )
+    return _configure_backend(lm)
+
+
 def configure(lm: LMClient | None = None) -> Any:
     """Configure the extractive adapter and disable persistent SDK caching."""
     backend = ExtractiveDSPyLM(lm=lm)
@@ -108,8 +124,9 @@ def configure_ollama(
     max_tokens: int = 512,
 ) -> Any:
     """Configure dspy.LM → LiteLLM → Ollama without persistent SDK caching."""
-    lm = _dspy.LM(model=f"ollama_chat/{model}", api_base=api_base, api_key="", temperature=temperature, max_tokens=max_tokens)
-    return _configure_backend(lm)
+    return _configure_litellm(
+        model=f"ollama_chat/{model}", api_base=api_base, api_key="", temperature=temperature, max_tokens=max_tokens,
+    )
 
 
 def configure_openrouter(
@@ -126,14 +143,9 @@ def configure_openrouter(
             f"OpenRouter API key not set. Set the {ENV_OPENROUTER_KEY} environment variable "
             "or pass api_key= to configure_openrouter()."
         )
-    lm = _dspy.LM(
-        model=model,
-        api_base=api_base,
-        api_key=key,
-        temperature=temperature,
-        max_tokens=max_tokens,
+    return _configure_litellm(
+        model=model, api_base=api_base, api_key=key, temperature=temperature, max_tokens=max_tokens,
     )
-    return _configure_backend(lm)
 
 
 def build_program() -> Any:
