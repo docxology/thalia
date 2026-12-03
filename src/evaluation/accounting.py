@@ -95,10 +95,15 @@ def file_provenance(path: str | Path) -> dict[str, object]:
 
 
 def fingerprint_files(paths: Iterable[str | Path]) -> str:
-    """Fingerprint named source files by path and bytes, in sorted order."""
+    """Fingerprint source bytes and names, with project-relative in-tree paths."""
     rows = []
-    for path in sorted((Path(value) for value in paths), key=lambda item: str(item)):
-        rows.append({"path": str(path), "sha256": file_provenance(path)["sha256"], "size_bytes": path.stat().st_size})
+    for value in paths:
+        path = Path(value)
+        provenance = file_provenance(path)
+        if Path(str(provenance["path"])).is_absolute():
+            provenance["path"] = str(path)
+        rows.append(provenance)
+    rows.sort(key=lambda row: str(row["path"]))
     return fingerprint_json(rows)
 
 
