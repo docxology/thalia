@@ -51,7 +51,7 @@ Unit tests outside those artifact-dependent suites (and the
 [offline recall walkthrough](offline_recall.md)) run standalone without
 pre-generating `output/`.
 
-The project Python pin is 3.13. Live neural DSPy tests additionally require
+The project Python pin is 3.14. Live neural DSPy tests additionally require
 `THALIA_LIVE_TESTS=1`, an installed DSPy SDK, and the local server/model.
 They do not generate at collection time; optional DSPy classes skip without the
 SDK. Offline HTTP loopback tests do not require a provider key. When running
@@ -219,11 +219,10 @@ The PDF compiler and THALIA's local artifact checks are separable from the
 template-side output-structure check. The adapter reports that external
 boundary explicitly when optional template output directories are absent; it
 never turns that condition into a fabricated local pass.
-The template environment must already be provisioned under its own runtime
-policy. Its current hydration admission requires Python 3.14 or newer, whereas
-THALIA's tested development pin is Python 3.13. The sequence above hydrates and
-validates in THALIA first, then renders those exact files with the existing
-template runtime. Never skip hydration after changing manuscript inputs.
+THALIA and the pinned Template SDK each use Python 3.14 from separate locked
+environments. The sequence above hydrates and validates the THALIA manuscript
+before rendering those exact files with the provisioned template runtime.
+Repeat hydration after changing manuscript inputs.
 
 `run_harness_eval.py` also runs the seeded sample-size audit. Its accounting is
 written to `output/reports/evaluation_accounting.json` and its deterministic
