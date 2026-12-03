@@ -1,12 +1,16 @@
 """Tests for deterministic evaluation accounting and provenance."""
 
+import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
 from src.evaluation.accounting import (
     deterministic_events,
     fingerprint_examples,
+    fingerprint_files,
+    fingerprint_json,
     ledger_row,
     validate_ledger,
     validate_event_stream,
@@ -14,6 +18,21 @@ from src.evaluation.accounting import (
     write_ledger_and_events,
 )
 from src.evaluation.dataset import build_research_dataset
+
+
+def test_source_fingerprints_use_repository_relative_names():
+    checkout = Path(__file__).resolve().parents[1]
+    names = ("src/evaluation/accounting.py", "tests/test_accounting.py")
+    records = []
+    for name in names:
+        contents = (checkout / name).read_bytes()
+        records.append({
+            "path": name,
+            "sha256": hashlib.sha256(contents).hexdigest(),
+            "size_bytes": len(contents),
+        })
+
+    assert fingerprint_files(checkout / name for name in reversed(names)) == fingerprint_json(records)
 
 
 def test_ledger_schema_and_event_order(tmp_path):
