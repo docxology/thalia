@@ -49,7 +49,8 @@ aggregates, which include observations collected in earlier runs.
 
 Run from the standalone THALIA root with the desired commit checked out.
 The physical working checkout allows Template to bind its receipt to the
-canonical Git-tracked source.
+canonical Git-tracked source. THALIA and Template each use Python 3.14 and
+sync their own lockfile.
 
 ```bash
 thalia_source="$(pwd -P)"
@@ -62,7 +63,7 @@ mkdir -p "$template_checkout/projects/working"
 git clone "$thalia_source" "$template_checkout/projects/working/thalia"
 cd "$template_checkout/projects/working/thalia"
 git checkout --detach "$thalia_commit"
-uv sync --locked --extra dev --python 3.13
+uv sync --locked --extra dev --python 3.14
 
 export MPLBACKEND=Agg
 uv run --no-sync python scripts/run_seed_sensitivity.py
