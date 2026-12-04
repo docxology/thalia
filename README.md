@@ -237,7 +237,7 @@ report its optional-directory output-structure check as a non-fatal warning.
 The local PDF, manuscript, figure, token, and artifact checks remain the
 authoritative THALIA gates.
 
-THALIA's checkout defaults to Python 3.14. The pinned Template SDK uses Python
+THALIA's checkout defaults to Python 3.15.2. The pinned Template SDK uses Python
 3.14 in its own locked environment. The recipe first hydrates and validates the
 THALIA manuscript, then renders it using the provisioned template environment.
 Render-only mode requires exact injection. Repeat hydration and validation after
