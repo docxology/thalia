@@ -152,11 +152,13 @@ def grep(
     compiled = [re.compile(p, flags) for p in patterns if p]
     if not compiled:
         return []
-    hits: set[int] = set()
+    hits: list[int] = []
     for idx, doc in enumerate(documents):
-        if any(rx.search(doc) for rx in compiled):
-            hits.add(idx)
-    return sorted(hits)
+        for rx in compiled:
+            if rx.search(doc):
+                hits.append(idx)
+                break
+    return hits
 
 
 # Public alias so other retrieval modules (e.g. query expansion) can share the
