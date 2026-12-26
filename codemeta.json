@@ -1,0 +1,17 @@
+{
+  "@context": "https://doi.org/10.5063/schema/codemeta-2.0",
+  "@type": "SoftwareSourceCode",
+  "name": "compliance-thalia",
+  "description": "A typed agentic harness that fuses DSPy's compiler-driven optimization with the Hermes Agent layered-memory and trace-evolution ecosystem, built inside the docxology/template reproducible- research substrate. Prompts are parameterized code (typed signatures); context is inspectab",
+  "version": "0.4.0",
+  "license": "https://spdx.org/licenses/Apache-2.0",
+  "codeRepository": "https://github.com/docxology/compliance-thalia",
+  "author": [
+    {
+      "@type": "Person",
+      "givenName": "Daniel Ari",
+      "familyName": "Friedman"
+    }
+  ],
+  "dateCreated": "2026-12-26"
+}

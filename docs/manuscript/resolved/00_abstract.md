@@ -1,0 +1,3 @@
+# Abstract
+
+THALIA (Typed Harness with Analytical Lexical-Integrated Architecture) is a typed agentic harness that combines DSPy compiler-driven optimization with layered-memory, inspectable-context, lexical-anchored retrieval, and structured trace-evolution components inside the docxology reproducible-research substrate. This public-repository standard snapshot describes the repository's scope, architecture, verification surfaces, and boundaries at software version 0.4.0. The original tokenized manuscript under `docs/manuscript/` remains the authoring source for quantitative, artifact-bound claims; no new numerical results are asserted in this snapshot.
