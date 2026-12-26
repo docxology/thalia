@@ -50,6 +50,7 @@ caller-selected external root), and prints produced paths to stdout.
 | `run_query.py` | One query CLI against the harness (`--json`, `--config`, `THALIA_*` env, flags) | `src.cli` | `dev` |
 | `run_research_campaign.py` | Resumable v2 external-volume campaign tiers; incomplete reports never promoted | `src.evaluation.campaign` | `neural` |
 | `run_seed_sensitivity.py` | Isolated ten-seed finite synthetic sensitivity aggregate | `src.evaluation` | `dev` |
+| `check_manuscript_figures.py` | Preflight figure-links check; fails with the `generate_figures.py` remediation command when `--require-figures` is set and any declared generated PNG is absent, and rejects undeclared figure links. | `src.manuscript_integrity` | `dev` |
 | `validate_artifacts.py` | Fail-closed validation of the artifact manifest, formalism traceability, and claim ledger | `src.provenance`, `src.manuscript_integrity`, `src.formalism_traceability` | `dev` |
 | `z_generate_manuscript_variables.py` | Generated tokens and source checks; `--benchmark-report PATH` selects validated benchmark evidence, including incomplete reports | `src.manuscript_variables`, `src.manuscript_integrity`, `src.provenance`, `src.formalism_traceability` | `dev` |
 

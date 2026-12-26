@@ -30,6 +30,22 @@ THALIA-local [`thalia_overlay.yaml`](../../thalia_overlay.yaml) holds project-sp
 campaign, and production-readiness declarations that do not belong in the
 generic template profile/experiment schemas.
 
+## Figure prerequisite (clean checkout)
+
+Authored sections link to generated PNGs under `../../output/figures/`.
+`output/` is gitignored, so generate the figures before rendering or running
+the strict manuscript checks. The source-only link test recognizes links whose
+stems are declared in `src/figures/manifest.py`; the explicit preflight fails
+with an actionable message when any declared figure is absent:
+
+```bash
+MPLBACKEND=Agg uv run --project . --extra dev python scripts/generate_figures.py
+uv run --project . --extra dev python scripts/check_manuscript_figures.py --require-figures
+```
+
+Run that preflight before `scripts/z_generate_manuscript_variables.py` or any
+render/validation step; it also fails if a section links an undeclared figure.
+
 ## Generated tokens
 
 Numeric results in the prose are `{{…}}` placeholders emitted by
