@@ -811,3 +811,42 @@ __all__ = [
     "validate_paper_audit",
     "write_paper_audit_json",
 ]
+
+#: Prefix used by authored manuscript sections for generated figure assets.
+GENERATED_FIGURE_PREFIX = "../../output/figures/"
+_MANUSCRIPT_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+
+
+def generated_manuscript_figure_links(manuscript_dir: Path) -> list[str]:
+    """Return generated figure filenames linked from numbered manuscript sections."""
+    names: list[str] = []
+    for section in sorted(Path(manuscript_dir).glob("[0-9]*.md")):
+        text = section.read_text(encoding="utf-8", errors="replace")
+        for raw in _MANUSCRIPT_LINK_RE.findall(text):
+            target = raw.strip().split()[0] if raw.strip() else ""
+            if target.startswith(GENERATED_FIGURE_PREFIX):
+                name = target[len(GENERATED_FIGURE_PREFIX):].split("#", 1)[0]
+                if name and name not in names:
+                    names.append(name)
+    return names
+
+
+def missing_manuscript_figures(project_root: Path) -> tuple[list[str], list[str]]:
+    """Return ``(missing_files, undeclared_links)`` for generated manuscript figures."""
+    from src.figures.manifest import FIGURE_LABELS
+
+    root = Path(project_root)
+    manuscript_dir = root / "docs" / "manuscript"
+    links = generated_manuscript_figure_links(manuscript_dir)
+    missing: list[str] = []
+    undeclared: list[str] = []
+    for filename in links:
+        stem = Path(filename).stem
+        if stem not in FIGURE_LABELS:
+            undeclared.append(filename)
+            continue
+        candidate = root / "output" / "figures" / filename
+        if not candidate.is_file() or candidate.stat().st_size == 0:
+            missing.append(filename)
+    return missing, undeclared
+

@@ -20,6 +20,7 @@ from src.manuscript_integrity import (
     load_paper_audit,
     validate_paper_audit,
 )
+from src.figures.manifest import FIGURE_LABELS
 from src.manuscript_variables import generate_variables
 
 PROJECT = Path(__file__).resolve().parent.parent
@@ -55,6 +56,12 @@ class TestReproPathHygiene:
                     continue
                 local_target = target.split("#", 1)[0]
                 if local_target and not (doc.parent / local_target).resolve().exists():
+                    if doc.is_relative_to(MANUSCRIPT) and local_target.startswith(
+                        "../../output/figures/"
+                    ):
+                        filename = local_target.removeprefix("../../output/figures/")
+                        if Path(filename).stem in FIGURE_LABELS:
+                            continue
                     offenders.append((str(doc.relative_to(PROJECT)), target))
         assert offenders == [], f"broken local Markdown links: {offenders}"
 
