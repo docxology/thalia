@@ -95,3 +95,7 @@ Inspect `output/pdf/thalia_combined.pdf`, `output/web/index.html`,
 The render checks are separate from the release gate, which compares
 retained input checksums before publication. The separate [release controls](../release_artifacts.md) describe the
 final publication bundle and its consumer receipts.
+
+## Public-repository standard snapshot
+
+The tokenized numbered sources remain canonical for the repo pipeline (`scripts/z_generate_manuscript_variables.py`, which requires generated evaluation artifacts). `resolved/` is the artifact-independent snapshot listed in `config.yaml` for the docxology public-repository standard validator; it records scope, architecture, verification, and limits without ungenerated numeric claims.

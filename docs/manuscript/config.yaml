@@ -21,6 +21,9 @@ authors:
     corresponding: true
 
 publication:
+  github_repository: "docxology/thalia"
+  repository_url: "https://github.com/docxology/thalia"
+  release_status: "released tag v0.4.0"
   doi: ""
   doi_status: "None for v0.4.0; the DOI archive cited in the text is v0.1.0"
   journal: ""
@@ -93,3 +96,11 @@ project_config:
     semantic_weight: 0.35
     context_budget_tokens: 2048
     max_evidence: 5
+
+files:
+  - resolved/00_abstract.md
+  - resolved/01_introduction.md
+  - resolved/02_methods.md
+  - resolved/03_verification.md
+  - resolved/04_limitations.md
+  - resolved/99_references.md

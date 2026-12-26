@@ -1,0 +1,34 @@
+"""Repository-standard conformance tests for thalia."""
+
+from pathlib import Path
+import re
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_standard_docs_and_surfaces_exist() -> None:
+    for rel in (
+        "docs/README.md",
+        "docs/documentation-index.md",
+        "docs/repository-standard.md",
+        "docs/verification.md",
+        "docs/manuscript/README.md",
+        "docs/manuscript/config.yaml",
+        "docs/manuscript/references.bib",
+        "docs/api/README.md",
+        "docs/api/index.md",
+        "CONTRIBUTING.md",
+        "CHANGELOG.md",
+        "CITATION.cff",
+    ):
+        assert (ROOT / rel).is_file(), rel
+        assert (ROOT / rel).stat().st_size > 0, rel
+
+
+def test_manuscript_snapshot_has_no_placeholders() -> None:
+    text = (ROOT / "docs/manuscript/config.yaml").read_text(encoding="utf-8")
+    assert "files:" in text
+    pattern = re.compile(r"\{\{[^{}]+\}\}|<<[A-Z][A-Z0-9_]+>>")
+    for name in re.findall(r"- (resolved/[^\s]+)", text):
+        content = (ROOT / "docs/manuscript" / name).read_text(encoding="utf-8")
+        assert content.strip() and not pattern.search(content), name
