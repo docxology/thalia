@@ -1,5 +1,7 @@
 """Deterministic evaluation dataset and harness experiments."""
 
+__version__ = "0.4.0"
+
 from .ablation import (
     composite_weight_sensitivity,
     injection_resistance,
@@ -165,6 +167,7 @@ from .experiments import (
 )
 
 __all__ = [
+    "__version__",
     "TIGHT_TOP_K",
     "TIGHT_MAX_EVIDENCE",
     "build_demo_dataset",
