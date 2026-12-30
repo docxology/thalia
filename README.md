@@ -20,7 +20,8 @@ traces through structured search (MIPRO-style) and trace-reflective evolution
 Start with the [documentation index](docs/README.md), the [offline recall
 walkthrough](docs/offline_recall.md), or the [manuscript build guide](docs/manuscript/README.md).
 
-> **Current version:** v0.4.0 (2026-11-09), identified by its versioned
+> **Development version** `2026.12.30` is unreleased. Cite the commit used.
+> The latest published software is v0.4.0 (2026-11-09), identified by its
 > [GitHub release URL](https://github.com/docxology/thalia/releases/tag/v0.4.0).
 > Source metadata is not evidence that the release has been published: the
 > publisher must verify the exact tag, assets, and candidate checks.

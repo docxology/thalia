@@ -4,7 +4,13 @@ All notable changes to THALIA are documented here. Versioned GitHub software
 releases do not themselves assign a new Zenodo DOI. The immutable `0.1.0` archive
 remains at [10.5281/zenodo.21763245](https://doi.org/10.5281/zenodo.21763245).
 
-## Unreleased
+## [2026.12.30] (planned)
+
+### Changed
+
+- Use calendar versions for development. Cite the exact commit when
+  reporting results. The [release metadata](docs/guides/versioning-and-releases.md)
+  distinguishes the v0.4.0 release and the archived v0.1.0 study.
 
 ### Fixed
 

@@ -61,6 +61,7 @@ _SEED_SENSITIVITY_PATH = _DATA_DIR.parent / "output" / "data" / "seed_sensitivit
 _COMPILER_GENERALIZATION_PATH = _DATA_DIR.parent / "output" / "data" / "compiler_generalization.json"
 _BACKEND_BENCHMARK_PATH = _DATA_DIR.parent / "output" / "data" / "backend_benchmark.json"
 _INTEGRITY_ADVANTAGE_PATH = _DATA_DIR / "integrity_advantage.json"
+_PUBLISHED_VERSION = "0.4.0"
 _ZENODO_METADATA_PATH = _DATA_DIR.parent / ".zenodo.json"
 
 
@@ -373,7 +374,7 @@ def generate_variables(
     backend_benchmark_payload: dict | None = None,
     include_default_benchmark: bool = True,
 ) -> dict[str, str]:
-    """Generate the full ``{{TOKEN}} -> value`` map for the manuscript.
+    """Generate the complete variable map for the manuscript.
 
     Args:
         config: Harness configuration to report and evaluate (defaults to
@@ -492,8 +493,9 @@ def generate_variables(
         "CONFIG_CI_LEVEL": str(round(DEFAULT_CONFIDENCE_LEVEL * 100)),
         "CONFIG_BACKEND_FIGURE_WIDTH": str(BACKEND_FIGURE_WIDTH_PERCENT),
         "CONFIG_COV_GATE": str(_coverage_gate()),
-        "CURRENT_RELEASE_VERSION": __version__,
-        "CURRENT_RELEASE_URL": f"https://github.com/docxology/thalia/releases/tag/v{__version__}",
+        "DEVELOPMENT_VERSION": __version__,
+        "CURRENT_RELEASE_VERSION": _PUBLISHED_VERSION,
+        "CURRENT_RELEASE_URL": f"https://github.com/docxology/thalia/releases/tag/v{_PUBLISHED_VERSION}",
         "ARCHIVED_RELEASE_DOI": archived_release_doi,
         # Planned quality-study scope. These are protocol metadata, not observed
         # results; keeping them tokenised prevents the manuscript plan from drifting

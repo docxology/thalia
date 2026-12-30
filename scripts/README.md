@@ -194,7 +194,8 @@ Do not refresh the demo/dashboard/verification summary, annotate QA, or render
 again afterward; any tracked change requires a fresh inventory and both gates.
 No measured study JSON is resealed. The retained `STUDY_PRODUCER/` capsule and
 its `0.3.0` wheel still identify the original unreleased producer, not a current
-rerun. Exact current results belong in the v0.4.0 release manifest.
+rerun. The v0.4.0 release manifest records the historical release results.
+Keep fresh verification results with the development commit they describe.
 
 See [artifact assembly](../docs/release_artifacts.md) and
 [v0.4.0 release notes](../docs/releases/v0.4.0.md). Historical v0.3.1 repaired the

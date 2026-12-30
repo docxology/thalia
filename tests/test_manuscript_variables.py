@@ -52,9 +52,10 @@ class TestGenerateVariables:
         )
         variables = generate_variables()
         assert variables["ARCHIVED_RELEASE_DOI"] == archived
-        assert variables["CURRENT_RELEASE_VERSION"] == __version__
+        assert variables["DEVELOPMENT_VERSION"] == __version__
+        assert variables["CURRENT_RELEASE_VERSION"] == "0.4.0"
         assert variables["CURRENT_RELEASE_URL"] == (
-            f"https://github.com/docxology/thalia/releases/tag/v{__version__}"
+            "https://github.com/docxology/thalia/releases/tag/v0.4.0"
         )
 
     @pytest.mark.parametrize(

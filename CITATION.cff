@@ -1,22 +1,21 @@
 cff-version: 1.2.0
-message: "If you use THALIA, please cite this software and the accompanying manuscript."
+message: "For this development version, cite the exact commit used. The previous release is listed under references."
 title: "THALIA: Typed Harness with Analytical Lexical-Integrated Architecture"
 type: software
-version: "0.4.0"
-date-released: 2026-11-09
+version: "2026.12.30"
 license: MIT
 authors:
   - family-names: Friedman
     given-names: Daniel Ari
     email: daniel@activeinference.institute
 repository-code: "https://github.com/docxology/thalia"
-url: "https://github.com/docxology/thalia/releases/tag/v0.4.0"
+url: "https://github.com/docxology/thalia"
 abstract: >-
   THALIA is an executable research harness for long-context memory systems.
   It combines typed stage contracts, inspectable context selection,
   evidence-preserving episodic state, lexical-first retrieval, and bounded
   compiler search with source-bound evaluation and reproducible artifact checks.
-  Version 0.4.0 adds offline experiment planning, auditable per-seed contrasts,
+  The published v0.4.0 release added offline experiment planning, auditable per-seed contrasts,
   coherent runtime composition, and bound publication inputs without changing
   the historical measured study or promoting scientific acceptance.
 keywords:
@@ -25,3 +24,13 @@ keywords:
   - retrieval-augmented generation
   - reproducible research
   - software engineering
+references:
+  - type: software
+    title: "THALIA: Typed Harness with Analytical Lexical-Integrated Architecture"
+    version: "0.4.0"
+    date-released: 2026-11-09
+    url: "https://github.com/docxology/thalia/releases/tag/v0.4.0"
+    authors:
+      - family-names: Friedman
+        given-names: Daniel Ari
+        email: daniel@activeinference.institute

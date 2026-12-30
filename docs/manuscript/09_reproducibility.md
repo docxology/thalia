@@ -259,10 +259,10 @@ executable harness it describes.
 
 ## Public archive and release identity {#sec:repro-release}
 
-The current software identity is **v{{CURRENT_RELEASE_VERSION}}**, with the
-versioned [GitHub release URL]({{CURRENT_RELEASE_URL}}). This version has no
-assigned Zenodo DOI; neither this manuscript nor its metadata claims a new
-archive publication.
+This development edition uses **{{DEVELOPMENT_VERSION}}**. Record the commit
+used for each run. The latest published software is **v{{CURRENT_RELEASE_VERSION}}**.
+The release record is available at <{{CURRENT_RELEASE_URL}}>.
+Neither edition has a new Zenodo DOI.
 
 The historical **v0.1.0** source release and rendered manuscript are archived as
 one reproducibility package at
