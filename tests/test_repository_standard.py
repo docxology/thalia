@@ -32,3 +32,18 @@ def test_manuscript_snapshot_has_no_placeholders() -> None:
     for name in re.findall(r"- (resolved/[^\s]+)", text):
         content = (ROOT / "docs/manuscript" / name).read_text(encoding="utf-8")
         assert content.strip() and not pattern.search(content), name
+
+
+def test_index_links_to_existing_manuscript_sections_in_render_order() -> None:
+    docs = ROOT / "docs"
+    index = (docs / "documentation-index.md").read_text(encoding="utf-8")
+    links = re.findall(r"\]\((manuscript/[^)#]+\.md)(?:#[^)]*)?\)", index)
+    for link in links:
+        assert (docs / link).is_file(), link
+
+    config = (docs / "manuscript/config.yaml").read_text(encoding="utf-8")
+    sections = re.findall(r"- (resolved/[^\s]+)", config)
+    assert sections
+    assert [link for link in links if link.startswith("manuscript/resolved/")] == [
+        f"manuscript/{name}" for name in sections
+    ]

@@ -21,6 +21,7 @@ Package version: `0.4.0`
 - `scripts.build_dashboard` — `scripts/build_dashboard.py`
 - `scripts.build_provenance_p0_packets` — `scripts/build_provenance_p0_packets.py`
 - `scripts.check_compliance` — `scripts/check_compliance.py`
+- `scripts.check_manuscript_figures` — `scripts/check_manuscript_figures.py`
 - `scripts.check_versioning` — `scripts/check_versioning.py`
 - `scripts.freeze_provenance_p0` — `scripts/freeze_provenance_p0.py`
 - `scripts.freeze_quality_protocol` — `scripts/freeze_quality_protocol.py`
@@ -279,6 +280,16 @@ Audit one repository (or a fleet directory) against the docxology public standar
 | Function | Signature | Summary |
 | --- | --- | --- |
 | `main` | `main(argv: list[str] | None=None)` |  |
+
+## `scripts.check_manuscript_figures`
+
+Source: `scripts/check_manuscript_figures.py`
+
+Thin orchestrator: preflight generated manuscript figure prerequisites.
+
+| Function | Signature | Summary |
+| --- | --- | --- |
+| `main` | `main(argv: Sequence[str] | None=None)` |  |
 
 ## `scripts.check_versioning`
 
@@ -1368,8 +1379,10 @@ Manuscript reproducibility gates: token coverage and cross-reference integrity.
 | `citation_keys_in_manuscript` | `citation_keys_in_manuscript(manuscript_dir: Path)` | Return bibliographic keys used in numbered manuscript sections. |
 | `find_hardcoded_numeric_claims` | `find_hardcoded_numeric_claims(manuscript_dir: Path)` | Find result-bearing numeric literals that bypass manuscript variables. |
 | `find_template_root` | `find_template_root(starts: tuple[Path, ...] | None=None)` | Return the template repo root containing ``infrastructure/rendering/``. |
+| `generated_manuscript_figure_links` | `generated_manuscript_figure_links(manuscript_dir: Path)` | Return generated figure filenames linked from numbered manuscript sections. |
 | `load_claim_ledger` | `load_claim_ledger(path: str | Path | None=None)` | Load the machine-readable numeric/source claim registry. |
 | `load_paper_audit` | `load_paper_audit(path: str | Path | None=None)` | Load the machine-readable claim/formalism audit ledger. |
+| `missing_manuscript_figures` | `missing_manuscript_figures(project_root: Path)` | Return ``(missing_files, undeclared_links)`` for generated manuscript figures. |
 | `numbered_sections` | `numbered_sections(manuscript_dir: Path)` | Return numbered manuscript body files (``00_*.md`` … ``99_*.md``). |
 | `tokens_used_in_manuscript` | `tokens_used_in_manuscript(manuscript_dir: Path)` | Collect every ``{{TOKEN}}`` referenced in numbered body sections. |
 | `validate_claim_ledger` | `validate_claim_ledger(payload: Mapping[str, object], *, project_root: str | Path=_PROJECT_ROOT, check_artifacts: bool=False)` | Validate claim identity, value types, safe anchors, and optional JSON values. |

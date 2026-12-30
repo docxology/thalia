@@ -38,10 +38,7 @@ A typed agentic harness combining DSPy compiler-driven optimization with a layer
 | [`manuscript/00_abstract.md`](manuscript/00_abstract.md) | repository documentation |
 | [`manuscript/01_introduction.md`](manuscript/01_introduction.md) | repository documentation |
 | [`manuscript/02_foundations.md`](manuscript/02_foundations.md) | repository documentation |
-| [`manuscript/02_methods.md`](manuscript/02_methods.md) | repository documentation |
 | [`manuscript/03_hermes_architecture.md`](manuscript/03_hermes_architecture.md) | repository documentation |
-| [`manuscript/03_results.md`](manuscript/03_results.md) | repository documentation |
-| [`manuscript/04_discussion.md`](manuscript/04_discussion.md) | repository documentation |
 | [`manuscript/04_harness_design.md`](manuscript/04_harness_design.md) | repository documentation |
 | [`manuscript/04a_harness_method_contract_and_stage_flow.md`](manuscript/04a_harness_method_contract_and_stage_flow.md) | repository documentation |
 | [`manuscript/04b_harness_formalism_and_added_methods.md`](manuscript/04b_harness_formalism_and_added_methods.md) | repository documentation |
@@ -77,6 +74,17 @@ A typed agentic harness combining DSPy compiler-driven optimization with a layer
 | [`repository-standard.md`](repository-standard.md) | repository documentation |
 | [`testing_philosophy.md`](testing_philosophy.md) | repository documentation |
 | [`verification.md`](verification.md) | repository documentation |
+
+## Resolved manuscript
+
+The [render configuration](manuscript/config.yaml) lists these sections in reading order.
+
+- [Abstract](manuscript/resolved/00_abstract.md)
+- [Introduction](manuscript/resolved/01_introduction.md)
+- [Methods and architecture](manuscript/resolved/02_methods.md)
+- [Verification and reproducibility](manuscript/resolved/03_verification.md)
+- [Scope, limitations, and publication boundary](manuscript/resolved/04_limitations.md)
+- [References](manuscript/resolved/99_references.md)
 
 ## Manuscript and API
 
