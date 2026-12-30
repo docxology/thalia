@@ -1,6 +1,6 @@
 """Deterministic evaluation dataset and harness experiments."""
 
-__version__ = "0.4.0"
+__version__ = "2026.12.30"
 
 from .ablation import (
     composite_weight_sensitivity,

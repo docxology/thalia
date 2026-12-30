@@ -1,11 +1,10 @@
 # THALIA — Publication-Readiness Assessment
 
-_Release identity updated 2026-11-09 for v0.4.0. The current GitHub release target
-is [v0.4.0](https://github.com/docxology/thalia/releases/tag/v0.4.0); no Zenodo
-publication or DOI is assigned to this version. Historical checks below do not
-certify the current candidate or assert that the GitHub target is published._
+_This assessment records the [published v0.4.0 release](https://github.com/docxology/thalia/releases/tag/v0.4.0)
+of 2026-11-09. That version has no assigned Zenodo DOI. Its checks apply
+only to the recorded release. Development follows the [versioning guide](guides/versioning-and-releases.md)._
 
-## Current software capability and release boundary
+## Historical software capability and release boundary
 
 v0.4.0 adds offline experiment planning, per-seed auditing, coherent runtime
 composition, bidirectional CLI overrides, truthful current verification,
@@ -42,8 +41,10 @@ checksums before announcing release completion. See
 [`docs/releases/v0.4.0.md`](releases/v0.4.0.md).
 
 The v0.1.0 DOI and [`docs/release_receipt.md`](release_receipt.md) remain
-immutable historical authority only. The current citation identifies v0.4.0
-on GitHub; the old DOI is retained as an `isNewVersionOf` relation.
+immutable historical authority only. The [archived citation](releases/v0.4.0/CITATION.cff)
+identifies v0.4.0 on GitHub. The [development citation](../CITATION.cff)
+references that release. The Zenodo metadata retains the old DOI as an
+`isNewVersionOf` relation.
 
 ## Historical evidence (2026-08-02, v0.1.0 boundary)
 

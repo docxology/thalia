@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Thin orchestrator: generate manuscript {{TOKEN}} values and verify coverage."""
+"""Thin orchestrator: generate manuscript variable values and verify coverage."""
 
 from __future__ import annotations
 

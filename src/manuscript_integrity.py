@@ -100,7 +100,7 @@ def numbered_sections(manuscript_dir: Path) -> list[Path]:
 
 
 def tokens_used_in_manuscript(manuscript_dir: Path) -> set[str]:
-    """Collect every ``{{TOKEN}}`` referenced in numbered body sections."""
+    """Collect every manuscript variable referenced in numbered body sections."""
     used: set[str] = set()
     for md in numbered_sections(manuscript_dir):
         used.update(_TOKEN_RE.findall(md.read_text()))

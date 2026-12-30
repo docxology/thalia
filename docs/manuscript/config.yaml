@@ -7,9 +7,9 @@ manuscript_dir: "docs/manuscript"
 
 paper:
   title: "THALIA: A Typed Agentic Harness for Reproducible Long-Context Memory Experiments"
-  subtitle: "v0.4.0 composable runtime and auditable experiment planning"
-  version: "0.4.0"
-  date: "2026-11-09"
+  subtitle: "Development edition with composable runtime and auditable experiment planning"
+  version: "2026.12.30"
+  date: "2026-12-30"
 
 authors:
   - name: "Daniel Ari Friedman"
@@ -23,9 +23,10 @@ authors:
 publication:
   github_repository: "docxology/thalia"
   repository_url: "https://github.com/docxology/thalia"
-  release_status: "released tag v0.4.0"
+  release_status: "unreleased"
+  last_published_version: "0.4.0"
   doi: ""
-  doi_status: "None for v0.4.0; the DOI archive cited in the text is v0.1.0"
+  doi_status: "None for the development edition; the DOI archive cited in the text is v0.1.0"
   journal: ""
   year: "2026"
 
