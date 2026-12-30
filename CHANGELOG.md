@@ -8,6 +8,8 @@ remains at [10.5281/zenodo.21763245](https://doi.org/10.5281/zenodo.21763245).
 
 ### Fixed
 
+- Link the documentation index to the resolved manuscript sections in render order.
+
 - Synchronize the locked optional DSPy requirement metadata with the relaxed
   `<3.6` development and neural extras, preserving the existing resolved packages.
 - Use DSPy's canonical request/response engine on 3.5 and later, while retaining
