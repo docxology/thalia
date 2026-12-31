@@ -22,6 +22,11 @@ remains at [10.5281/zenodo.21763245](https://doi.org/10.5281/zenodo.21763245).
   the supported 3.2–3.4 adapter. Explicit Chat field delimiters preserve the
   extractive consumer contract across DSPy 3.5's XML-default change.
 
+### Security
+
+- Update locked DSPy to 3.5.1, which drops its orjson dependency and removes the
+  unpatched orjson package from `uv.lock` without relaxing the `<3.6` constraint.
+
 ## [0.4.0] - 2026-11-09
 
 ### Added
