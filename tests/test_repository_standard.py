@@ -1,5 +1,6 @@
 """Repository-standard conformance tests for thalia."""
 
+import json
 import re
 import subprocess
 import sys
@@ -112,3 +113,34 @@ def test_check_rejects_stale_config_and_bibliography(tmp_path: Path) -> None:
         assert rendered.returncode == 0, rendered.stderr
         checked = run("--check")
         assert checked.returncode == 0, checked.stdout + checked.stderr
+
+
+def test_check_rejects_manifests_without_digest_maps(tmp_path: Path) -> None:
+    command = [
+        sys.executable,
+        str(ROOT / "scripts/render_manuscript.py"),
+        "--output-dir",
+        str(tmp_path),
+    ]
+    rendered = subprocess.run(
+        [*command, "--formats", "md"], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    assert rendered.returncode == 0, rendered.stderr
+    manifest_path = tmp_path / "render_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    for invalid, detail in (
+        ([], "expected an object"),
+        ({key: value for key, value in manifest.items() if key != "sources"}, "sources"),
+        ({**manifest, "sources": {}}, "sources"),
+        ({**manifest, "outputs": {}}, "outputs"),
+        ({**manifest, "outputs": ["_combined_manuscript.md"]}, "outputs"),
+    ):
+        manifest_path.write_text(json.dumps(invalid), encoding="utf-8")
+        checked = subprocess.run(
+            [*command, "--check"], cwd=ROOT, capture_output=True, text=True, check=False
+        )
+        assert checked.returncode == 1, checked.stdout + checked.stderr
+        assert "[FAIL] manuscript.render.manifest: invalid manifest" in checked.stdout
+        assert detail in checked.stdout
+        assert not checked.stderr

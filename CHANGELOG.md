@@ -15,6 +15,7 @@ remains at [10.5281/zenodo.21763245](https://doi.org/10.5281/zenodo.21763245).
 ### Fixed
 
 - Reject stale manuscript renders when the configuration or bibliography changes.
+- Report malformed render manifests and missing source or output digest maps.
 
 - Link the documentation index to the resolved manuscript sections in render order.
 
