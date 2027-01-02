@@ -14,6 +14,8 @@ remains at [10.5281/zenodo.21763245](https://doi.org/10.5281/zenodo.21763245).
 
 ### Fixed
 
+- Reject stale manuscript renders when the configuration or bibliography changes.
+
 - Link the documentation index to the resolved manuscript sections in render order.
 
 - Synchronize the locked optional DSPy requirement metadata with the relaxed
