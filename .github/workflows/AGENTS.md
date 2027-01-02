@@ -12,8 +12,8 @@ fail-fast disabled and contents: read only.
   static gates, and `src/` coverage floor of 90%.
 - Packaging runs after every matrix job and must exercise the installed wheel
   outside the checkout, without DSPy: `thalia-benchmark`, the benchmark Python
-  API, and a real `thalia` query. Both benchmark paths account for six offline
-  extractive observations, one per category, with validated report fingerprints,
+  API, and a real `thalia` query. Each benchmark path must report 12 examples
+  and 48 matched offline extractive observations, with validated fingerprints,
   scores, prompts, and completion counts. Retain artifact regeneration/validation.
 - Check names: `Python 3.11`, `Python 3.12`, `Python 3.13`, `Python 3.14`,
   `Python 3.15`, and `Packaging and deterministic artifacts`. No aggregate
