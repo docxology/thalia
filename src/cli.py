@@ -58,7 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--query", "-q", default=None, help="The question to answer.")
     parser.add_argument("--demo", action="store_true", help="Run the deterministic demo query and emit JSON.")
     parser.add_argument("--session-history", default="", help="Inline transcript to inspect.")
-    parser.add_argument("--session-file", default=None, help="Path to a transcript file to inspect.")
+    parser.add_argument("--session-file", default=None, help="Path to a UTF-8 transcript file to inspect.")
     parser.add_argument("--config", default=None, help="Path to a harness YAML config.")
     parser.add_argument("--top-k", type=int, default=None, help="Override retriever top_k.")
     parser.add_argument("--max-windows", type=int, default=None, help="Override inspector max_windows.")
@@ -166,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
 
     history = args.session_history
     if args.session_file:
-        history = Path(args.session_file).read_text()
+        history = Path(args.session_file).read_text(encoding="utf-8")
 
     config = resolve_config(args)
     result = run_query(args.query, session_history=history, config=config)

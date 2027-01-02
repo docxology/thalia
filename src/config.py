@@ -286,7 +286,7 @@ def load_config(path: str | Path, apply_env: bool = True) -> HarnessConfig:
         FileNotFoundError: If ``path`` does not exist.
         ValueError: If the file does not contain a mapping.
     """
-    text = Path(path).read_text()
+    text = Path(path).read_text(encoding="utf-8")
     config = HarnessConfig.from_yaml(text)
     return apply_env_overrides(config) if apply_env else config
 
