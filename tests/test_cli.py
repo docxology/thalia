@@ -1,6 +1,10 @@
 """Tests for the THALIA query CLI (Zero-Mock)."""
 
 import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 from src.cli import build_parser, main, resolve_config, run_query
@@ -106,6 +110,43 @@ class TestMain:
         code = main(["--query", "what is the wifi password", "--session-file", str(path)])
         assert code == 0
         assert "wifi" in capsys.readouterr().out.lower()
+
+    def test_utf8_inputs_work_in_a_non_utf8_locale(self, tmp_path):
+        session = tmp_path / "session.txt"
+        session.write_text("User: The shop name is Café Zéphyr.\n", encoding="utf-8")
+        config = tmp_path / "config.yaml"
+        config.write_text("# Café example\ntop_k: 2\n", encoding="utf-8")
+
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-X",
+                "utf8=0",
+                "-c",
+                "from src.cli import main; raise SystemExit(main())",
+                "--query",
+                "What is the shop name?",
+                "--session-file",
+                str(session),
+                "--config",
+                str(config),
+                "--json",
+            ],
+            cwd=Path(__file__).resolve().parents[1],
+            env={
+                **os.environ,
+                "LC_ALL": "C",
+                "PYTHONCOERCECLOCALE": "0",
+                "PYTHONIOENCODING": "utf-8",
+            },
+            capture_output=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+
+        assert result.returncode == 0, result.stderr
+        payload = json.loads(result.stdout)
+        assert "Café Zéphyr" in json.dumps(payload, ensure_ascii=False)
 
     def test_bare_main_prints_help_without_running_demo(self, capsys):
         code = main([])
