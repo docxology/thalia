@@ -1,10 +1,9 @@
 # workflows
 
 `THALIA CI` defines push and pull request triggers. Its test matrix uses
-`UV_PYTHON` to select Python 3.11, 3.12, 3.13, or 3.14 for each job. The checkout
-defaults to Python 3.14. The current development lock includes dependencies
-whose Python support ends at 3.14. The pinned external manuscript SDK runs in
-its own locked Python 3.14 environment.
+`UV_PYTHON` to select Python 3.11, 3.12, 3.13, 3.14, or 3.15 for each job.
+The checkout defaults to Python 3.15.2 via `.python-version`. The pinned
+external manuscript SDK runs in its own locked Python 3.14 environment.
 [Workflow definition](ci.yml)
 
 Each matrix job checks the lockfile, whitespace, compilation, types, lint, the
@@ -29,6 +28,7 @@ The exact check names to gate before merging or releasing are:
 - `Python 3.12`
 - `Python 3.13`
 - `Python 3.14`
+- `Python 3.15`
 - `Packaging and deterministic artifacts`
 
 There is no aggregate status job. Keep action and SDK revisions pinned to the
